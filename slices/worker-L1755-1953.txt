@@ -1,0 +1,199 @@
+    const artifactsRes = await githubApi(env, 'GET', '/repos/' + cfg.repo + '/actions/runs/' + runId + '/artifacts?per_page=20');
+    const artifacts = artifactsRes.data && Array.isArray(artifactsRes.data.artifacts) ? artifactsRes.data.artifacts : [];
+    const artifact = artifacts.find((item) => item && item.name === BUILD_ARTIFACT_NAME && !item.expired) || null;
+    if (!artifact) return jsonResponse({ error: 'APK artifact not found' }, 404);
+    const artifactTotal = Number(artifact.size_in_bytes) > 0 ? Number(artifact.size_in_bytes) : 0;
+    const first = await fetchArtifactZipFirstResponse(cfg, artifact.id);
+    if (!first) return jsonResponse({ error: 'APK download failed' }, 502);
+    let apk = null;
+    if (responseIsRedirect(first)) {
+      const signedUrl = first.headers.get('location');
+      await cancelResponseBody(first);
+      if (!signedUrl) return jsonResponse({ error: 'APK download failed' }, 502);
+      if (artifactTotal > 0) {
+        const fetched = await fetchSignedZipEntries(signedUrl, artifactTotal);
+        if (fetched && fetched.fullResponse) {
+          apk = await extractApkFromFullResponse(fetched.fullResponse, artifactTotal);
+        } else if (fetched && fetched.entries) {
+          const entry = fetched.entries.find((item) => item.name.toLowerCase().endsWith('app-release.apk') && item.uncompSize > 0) || null;
+          if (entry) {
+            const extracted = await extractApkEntryViaRange(signedUrl, entry);
+            if (extracted && extracted.fullResponse) apk = await extractApkFromFullResponse(extracted.fullResponse, artifactTotal);
+            else if (extracted && extracted.apk) apk = extracted.apk;
+          }
+        }
+      } else {
+        const signedRes = await fetch(signedUrl);
+        if (!signedRes.ok) return jsonResponse({ error: 'APK download failed' }, 502);
+        apk = await extractApkFromFullResponse(signedRes, artifactTotal);
+      }
+    } else if (first.ok) {
+      apk = await extractApkFromFullResponse(first, artifactTotal);
+    } else if (first.status === 0) {
+      const fb = await fetchArtifactZipFollowResponse(cfg, artifact.id);
+      if (!fb || !fb.ok) return jsonResponse({ error: 'APK download failed' }, 502);
+      apk = await extractApkFromFullResponse(fb, artifactTotal);
+    } else {
+      return jsonResponse({ error: 'APK download failed' }, 502);
+    }
+    if (!apk) return jsonResponse({ error: 'APK not found in artifact' }, 404);
+    return new Response(apk, {
+      headers: {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': 'attachment; filename="app-release.apk"',
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (error) {
+    console.error('build_download_failed');
+    return jsonResponse({ error: 'APK download failed' }, 502);
+  }
+}
+
+function buildAgentSourcesBlock(query, sources) {
+  if (!sources || sources.length === 0) {
+    return 'Web search for "' + query + '" returned no results. Rely on general knowledge and say what is unknown instead of inventing details.';
+  }
+  const lines = sources.map((s, i) => (i + 1) + '. ' + s.title + ' - ' + s.url + (s.snippet ? '\n' + s.snippet : ''));
+  return ('Web sources for "' + query + '":\n' + lines.join('\n\n')).slice(0, MAX_SOURCES_CHARS);
+}
+
+function isSafeHttpsUrl(value) {
+  let u;
+  try {
+    u = new URL(String(value || ''));
+  } catch (e) {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  const h = u.hostname.toLowerCase();
+  if (h === 'localhost' || h === 'metadata.google.internal' || h === 'metadata') return null;
+  if (h.endsWith('.local') || h.endsWith('.internal') || h.includes(':')) return null;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    const p = h.split('.').map(Number);
+    if (p[0] === 10 || p[0] === 127 || p[0] === 0) return null;
+    if (p[0] === 192 && p[1] === 168) return null;
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return null;
+    if (p[0] === 169 && p[1] === 254) return null;
+  }
+  return u.href;
+}
+
+async function fetchPageText(rawUrl, timeoutMs) {
+  const url = isSafeHttpsUrl(rawUrl);
+  if (!url) return { ok: false, reason: 'invalid_or_blocked_url', text: '', url: '' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'chat-fallback-worker/4.0' },
+    });
+    if (!res.ok) return { ok: false, reason: 'status_' + res.status, text: '', url };
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct && !ct.includes('text/html') && !ct.includes('text/plain') && !ct.includes('application/xhtml')) {
+      return { ok: false, reason: 'unsupported_content_type', text: '', url };
+    }
+    let text = '';
+    const reader = res.body && res.body.getReader ? res.body.getReader() : null;
+    if (reader) {
+      const decoder = new TextDecoder();
+      let bytes = 0;
+      while (bytes < 200000) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.length;
+        text += decoder.decode(chunk.value, { stream: true });
+        if (text.length >= 30000) break;
+      }
+      try { await reader.cancel(); } catch (e) {}
+    } else {
+      text = await res.text();
+    }
+    const cleaned = stripTags(
+      text.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    ).slice(0, MAX_SOURCES_CHARS);
+    if (!cleaned) return { ok: false, reason: 'empty_page', text: '', url };
+    return { ok: true, reason: '', text: cleaned, url };
+  } catch (e) {
+    return { ok: false, reason: 'fetch_failed', text: '', url };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeAgentState(raw) {
+  const state = { searches: 0, steps: 0, sources: [], context: '' };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return state;
+  const searches = Number(raw.searches);
+  if (Number.isFinite(searches)) state.searches = Math.max(0, Math.min(MAX_AGENT_SEARCHES, Math.floor(searches)));
+  const steps = Number(raw.steps);
+  if (Number.isFinite(steps)) state.steps = Math.max(0, Math.min(MAX_AGENT_STEPS, Math.floor(steps)));
+  if (Array.isArray(raw.sources)) {
+    for (const s of raw.sources) {
+      if (s && typeof s.title === 'string' && typeof s.url === 'string' && s.url && state.sources.length < MAX_AGENT_SOURCES) {
+        state.sources.push({ title: s.title.slice(0, 300), url: s.url.slice(0, 1000) });
+      }
+    }
+  }
+  if (typeof raw.context === 'string') {
+    state.context = raw.context.slice(-MAX_AGENT_CONTEXT_CHARS);
+  }
+  return state;
+}
+
+function publicSources(sources) {
+  return sources.map((s) => ({ title: s.title, url: s.url }));
+}
+
+function successBody(provider, text, sources, agent) {
+  const body = {
+    provider,
+    choices: [{ message: { role: 'assistant', content: text } }],
+  };
+  if (sources && sources.length > 0) {
+    body.sources = publicSources(sources);
+  }
+  if (agent) {
+    body.agent = agent;
+  }
+  return body;
+}
+
+const KNOWN_PROVIDERS = new Set([
+  'gemini',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3-flash-preview',
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'groq',
+  'groq-gpt-oss-20b',
+  'groq-qwen3.8-27b',
+  'groq-gpt-oss-safeguard-20b',
+  'nvidia-llama-3.3-70b',
+  'cloudflare-workers-ai',
+  'openrouter',
+  'openrouter-glm-5.3',
+  'openrouter-intellect-4',
+  'openrouter-flint-v1-1',
+  'openrouter-toolcall',
+  'openrouter-lfm-3-1-7b',
+  'openrouter-particle-1',
+  'openrouter-nemotron-3-5-super-vl',
+  'openrouter-nemotron-3-5-lightning',
+  'openrouter-nemotron-3-ultra-550b',
+  'openrouter-nemotron-3-nano-omni-30b',
+  'openrouter-gemma-4-26b',
+  'openrouter-gemma-4-31b',
+]);
+
+function normalizeTargetProvider(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return KNOWN_PROVIDERS.has(v) ? v : null;
+}
+

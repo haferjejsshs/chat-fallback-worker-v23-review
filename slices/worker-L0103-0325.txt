@@ -1,0 +1,223 @@
+const OPENROUTER_MODEL_GEMMA_26B = 'google/gemma-4-26b-a4b-it:free';
+const OPENROUTER_MODEL_GEMMA_31B = 'google/gemma-4-31b-it:free';
+const NVIDIA_MODEL = 'meta/llama-3.3-70b-instruct';
+const CLOUDFLARE_AI_MODEL = '@cf/qwen/qwen3-30b-a3b-fp8';
+
+const FAILOVER_STATUSES = new Set([429, 500, 502, 503, 504]);
+const DEFAULT_TIMEOUT_MS = 8000;
+const MAX_MESSAGES = 200;
+const MAX_CONTENT_CHARS = 20000;
+const ROLES = new Set(['system', 'user', 'assistant']);
+
+function jsonResponse(data, status) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function authorized(request, token) {
+  const header = request.headers.get('Authorization');
+  if (!header) return false;
+  const expected = 'Bearer ' + token;
+  if (header.length !== expected.length) return false;
+  let diff = 0;
+  header.split('').forEach((ch, index) => {
+    diff |= ch.charCodeAt(0) ^ expected.charCodeAt(index);
+  });
+  return diff === 0;
+}
+
+function parseTimeoutMs(env) {
+  const n = Number(env && env.WORKER_TIMEOUT_MS);
+  if (!Number.isFinite(n)) return DEFAULT_TIMEOUT_MS;
+  return Math.max(100, Math.min(30000, Math.floor(n)));
+}
+
+function validateMessages(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const messages = payload.messages;
+  if (!Array.isArray(messages) || messages.length === 0 || messages.length > MAX_MESSAGES) return null;
+  const normalized = [];
+  for (const m of messages) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+    if (!ROLES.has(m.role)) return null;
+    if (typeof m.content !== 'string' || m.content.length === 0 || m.content.length > MAX_CONTENT_CHARS) return null;
+    normalized.push({ role: m.role, content: m.content });
+  }
+  return normalized;
+}
+
+async function cancelBody(res) {
+  try {
+    await res.body?.cancel();
+  } catch (e) {
+    // Body already consumed or unavailable; nothing to release.
+  }
+}
+
+function extractGeminiText(data) {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) throw new Error('malformed gemini response');
+  const text = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('');
+  if (!text) throw new Error('empty gemini response');
+  return text;
+}
+
+function extractWorkersAiText(data) {
+  if (typeof data?.response === 'string' && data.response.trim()) return data.response;
+  return extractOpenAiText(data);
+}
+
+function extractOpenAiText(data) {
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content === 'string' && content) return content;
+  if (Array.isArray(content)) {
+    const text = content
+      .map((p) => (typeof p?.text === 'string' ? p.text : typeof p?.content === 'string' ? p.content : ''))
+      .join('');
+    if (text) return text;
+  }
+  throw new Error('malformed openai-style response');
+}
+
+function callGemini(messages, apiKey, signal, model) {
+  const systemTexts = messages.filter((m) => m.role === 'system').map((m) => m.content);
+  const contents = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    }));
+  if (contents.length === 0) {
+    contents.push({ role: 'user', parts: [{ text: systemTexts.join('\n') }] });
+  }
+  const body = { contents };
+  if (systemTexts.length > 0) {
+    body.systemInstruction = { parts: [{ text: systemTexts.join('\n') }] };
+  }
+  return fetch('https://generativelanguage.googleapis.com/v1beta/models/' + (model || GEMINI_MODEL) + ':generateContent', {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify(body),
+  });
+}
+
+function callOpenAiStyle(url, model, messages, apiKey, signal) {
+  return fetch(url, {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+    body: JSON.stringify({ model, messages }),
+  });
+}
+
+
+const SEARCH_TIMEOUT_DEFAULT_MS = 8000;
+const MAX_SOURCES = 5;
+const MAX_SNIPPET_CHARS = 600;
+const MAX_SOURCES_CHARS = 4000;
+const MAX_QUERY_CHARS = 300;
+
+function parseSearchTimeoutMs(env) {
+  const n = Number(env && env.SEARCH_TIMEOUT_MS);
+  if (!Number.isFinite(n)) return SEARCH_TIMEOUT_DEFAULT_MS;
+  return Math.max(100, Math.min(20000, Math.floor(n)));
+}
+
+function stripTags(value) {
+  const tagPattern = new RegExp('<' + '[^>]*' + '>', 'g');
+  return String(value || '')
+    .replace(tagPattern, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function safeHttpsUrl(value) {
+  try {
+    const parsed = new URL(String(value || ''));
+    return parsed.protocol === 'https:' ? parsed.href : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function wikipediaApiBase(query) {
+  const lang = /[\u0600-\u06FF]/.test(query) ? 'ar' : 'en';
+  return 'https://' + lang + '.wikipedia.org/w/api.php';
+}
+
+async function searchWikipedia(query, signal) {
+  const params = new URLSearchParams({
+    action: 'query', generator: 'search', gsrsearch: query,
+    gsrlimit: String(MAX_SOURCES), prop: 'extracts|info',
+    exintro: '1', explaintext: '1', exsentences: '3',
+    inprop: 'url', format: 'json', formatversion: '2',
+  });
+  const url = wikipediaApiBase(query) + '?' + params.toString();
+  const res = await fetch(url, {
+    signal, headers: { 'User-Agent': 'chat-fallback-worker/3.0' },
+  });
+  if (!res.ok) throw new Error('wikipedia status ' + res.status);
+  const data = await res.json();
+  const pages = data && data.query && Array.isArray(data.query.pages) ? data.query.pages : [];
+  pages.sort((a, b) => (a.index || 99) - (b.index || 99));
+  const out = [];
+  for (const p of pages) {
+    const url2 = safeHttpsUrl(p.fullurl);
+    const title = stripTags(p.title);
+    const snippet = stripTags(p.extract).slice(0, MAX_SNIPPET_CHARS);
+    if (url2 && title) out.push({ title, snippet, url: url2 });
+  }
+  return out;
+}
+
+async function searchInstantAnswer(query, signal) {
+  const params = new URLSearchParams({ q: query, format: 'json', no_html: '1', skip_disambig: '1' });
+  const res = await fetch('https://api.duckduckgo.com/?' + params.toString(), {
+    signal, headers: { 'User-Agent': 'chat-fallback-worker/3.0' },
+  });
+  if (!res.ok) throw new Error('instant answer status ' + res.status);
+  const data = await res.json();
+  const out = [];
+  const heading = stripTags(data && data.Heading);
+  const abstract = stripTags(data && data.AbstractText);
+  const abstractUrl = safeHttpsUrl(data && data.AbstractURL);
+  if (abstract && abstractUrl) {
+    out.push({ title: heading || 'DuckDuckGo', snippet: abstract.slice(0, MAX_SNIPPET_CHARS), url: abstractUrl });
+  }
+  const answer = stripTags(data && data.Answer);
+  if (answer) {
+    out.push({ title: heading || 'DuckDuckGo Answer', snippet: answer.slice(0, MAX_SNIPPET_CHARS), url: abstractUrl || 'https://duckduckgo.com/' });
+  }
+  const definition = stripTags(data && data.Definition);
+  const definitionUrl = safeHttpsUrl(data && data.DefinitionURL);
+  if (definition && definitionUrl) {
+    out.push({ title: heading || 'Definition', snippet: definition.slice(0, MAX_SNIPPET_CHARS), url: definitionUrl });
+  }
+  return out;
+}
+
+async function collectSources(query, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const settled = await Promise.allSettled([
+      searchWikipedia(query, controller.signal),
+      searchInstantAnswer(query, controller.signal),
+    ]);
+    const merged = [];
+    const seen = new Set();
+    for (const result of settled) {
+      if (result.status !== 'fulfilled') continue;
+      for (const source of result.value) {
+        if (seen.has(source.url)) continue;
+        seen.add(source.url);
+        merged.push(source);
+        if (merged.length >= MAX_SOURCES) break;
+      }
+      if (merged.length >= MAX_SOURCES) break;
+    }

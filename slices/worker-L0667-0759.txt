@@ -1,0 +1,93 @@
+    if (ns) defined.add(ns[1]);
+    const named = clause.match(/\{([^}]*)\}/);
+    if (named) {
+      for (const part of named[1].split(",")) {
+        const clean = part.trim().replace(/^type\s+/, "");
+        if (!clean) continue;
+        const local = clean.split(/\s+as\s+/).pop().trim();
+        if (/^[A-Za-z_$][\w$]*$/.test(local)) defined.add(local);
+      }
+    }
+    const def = clause.trim().match(/^([A-Za-z_$][\w$]*)/);
+    if (def && def[1] !== "type") defined.add(def[1]);
+  }
+  const handlerRe = /on(?:Press|Click|LongPress)\s*[:=]\s*(?:\{\s*)?([A-Za-z_$][\w$]*)/g;
+  while ((match = handlerRe.exec(allCode)) !== null) {
+    const name = match[1];
+    if (name === "async" || name === "function" || name === "this") continue;
+    if (!defined.has(name)) add("unresolved_handler:" + name);
+  }
+  const hasVideoPlayback = (() => {
+    const tagRe = new RegExp(lt + "Video\\b[\\s\\S]{0,350}?source\\s*=", "g");
+    if (tagRe.test(allCode)) return true;
+    const createRe = /createElement\(\s*Video\b[\s\S]{0,350}?source\s*:/g;
+    if (createRe.test(allCode)) return true;
+    return /useVideoPlayer\s*\(/.test(allCode);
+  })();
+  const hasImageRender = (() => {
+    const tagRe = new RegExp(lt + "Image\\b[\\s\\S]{0,350}?source\\s*=", "g");
+    if (tagRe.test(allCode)) return true;
+    return /createElement\(\s*Image\b[\s\S]{0,350}?source\s*:/.test(allCode);
+  })();
+  const mediaTagRe = new RegExp(lt + "(Video|Image|Camera|CameraView)\\b");
+  const hasMediaUi = mediaTagRe.test(allCode) || /createElement\(\s*(Video|Image|Camera|CameraView)\b/.test(allCode);
+  const interactiveRe = /TouchableOpacity|TouchableHighlight|Pressable|\bButton\b|TextInput|\bSwitch\b|\bSlider\b|FlatList|SectionList/;
+  if (!interactiveRe.test(allCode) && !hasMediaUi) add("no_interactive_ui");
+  if (/ActivityIndicator/.test(allCode) && !interactiveRe.test(allCode) && !hasMediaUi) add("spinner_only_ui");
+  const pickerRe = /getDocumentAsync|getImageAsync|launchImageLibraryAsync|launchCameraAsync|DocumentPicker|ImagePicker/;
+  const pickerResultRe = /\.assets\b|\bassets\s*\[|\.uri\b|\.fileName\b|result\.cancelled|asset\.uri|file\.uri/;
+  const pickerUseRe = /\.assets\b|\bassets\s*\[|\.uri\b|source\s*[:=]|shareAsync\(|readAsStringAsync\(|writeAsStringAsync\(|getInfoAsync\(|loadAsync\(|playAsync\(|Speech\.speak\(|Audio\.Recording|createAudioPlayer\(|useVideoPlayer\(|manipulateAsync\(/;
+  const processOpRe = /Speech\.speak\(|Audio\.Recording|createAudioPlayer\(|useAudioPlayer\(|useVideoPlayer\(|loadAsync\(|playAsync\(|startAsync\(|stopAndUnloadAsync\(|readAsStringAsync\(|writeAsStringAsync\(|getInfoAsync\(|shareAsync\(|manipulateAsync\(/;
+  if (pickerRe.test(allCode) && !pickerResultRe.test(allCode) && !pickerUseRe.test(allCode)) add("picker_result_unused");
+  const successWordsRe = /تمت المعالجة|تمت معالجته|نجحت المعالجة|معالجة (?:محلية|محليا|محلي)|تم بنجاح|بنجاح|اكتملت الدبلجة|دبلجة ناجحة|تم الحفظ بنجاح|processing complete|dubbing complete|completed successfully|saved successfully|created successfully|done successfully/i;
+  if (pickerRe.test(allCode) && successWordsRe.test(allCode) && !processOpRe.test(allCode) && !hasVideoPlayback) add("picker_fake_success");
+  const realOpRe = /FFmpegKit\.execute|DocumentPicker\.|ImagePicker\.|Audio\.Recording|Speech\.speak\(|FileSystem\.|Sharing\.|shareAsync\(|AsyncStorage\.|SecureStore\.|takePictureAsync\(|Location\.|manipulateAsync\(|createAudioPlayer\(|useVideoPlayer\(|loadAsync\(|playAsync\(|startAsync\(|stopAndUnloadAsync\(|readAsStringAsync\(|writeAsStringAsync\(|navigation\.navigate\(|router\.push\(|Linking\.openURL\(|parseFloat\(|Number\(|eval\(/;
+  const callRe = /(?:Alert\.alert|set[A-Z][A-Za-z0-9_$]*)\s*\(/g;
+  while ((match = callRe.exec(allCode)) !== null) {
+    const after = allCode.slice(match.index, match.index + 320);
+    if (!successWordsRe.test(after)) continue;
+    const around = allCode.slice(Math.max(0, match.index - 700), match.index + 500);
+    const hasAwaitCall = /\bawait\s+[A-Za-z_$][\w$.]*\s*\(/.test(around);
+    if (!realOpRe.test(around) && !hasAwaitCall && !hasVideoPlayback && !processOpRe.test(around)) {
+      add("fake_success_without_operation");
+      break;
+    }
+  }
+  if (/ffmpeg/i.test(codeNoBlockComments)) {
+    const ffmpegDeps = Array.from(deps).filter((dep) => /ffmpeg/i.test(dep));
+    if (!ffmpegDeps.length) add("ffmpeg_claim_without_package");
+    else if (!/FFmpegKit|execute\s*\(|getMediaInformation\s*\(/.test(allCode)) add("ffmpeg_package_not_called");
+  }
+  const sttClaimRe = /(?:speech[- ]to[- ]text|voice recognition|auto transcription|transcribing|جارٍ التفريغ|يتم التفريغ|تفريغ تلقائي)/i;
+  if (sttClaimRe.test(codeNoBlockComments)) {
+    const hasStt = importSpecs.some((spec) => /whisper|speech-recognition|voice|stt|transcrib/i.test(spec)) || /SpeechRecognition|Whisper|transcribe\s*\(/.test(allCode);
+    if (!hasStt) add("unsupported_speech_to_text_claim");
+  }
+  const intentText = String(requestText || "") + " " + String(appName || "");
+  const recordingRe = /Audio\.Recording|stopAndUnloadAsync\s*\(|Recording\.createAsync|new\s+[A-Za-z_$][\w$]*Recording/;
+  const dubbingWordsRe = /(دبلج|تعليق صوتي|voice\s*-?\s*over|dubbing|dubber|\bdub\b)/i;
+  const wantsDubbing = dubbingWordsRe.test(intentText) || dubbingWordsRe.test(allCode);
+  if (wantsDubbing) {
+    if (!hasVideoPlayback) add("dubbing_missing_video_playback");
+    if (!recordingRe.test(allCode)) add("dubbing_missing_recording");
+    const hasFfmpegExport = /FFmpegKit\.execute/.test(allCode);
+    if (!hasFfmpegExport && !/Speech\.speak\s*\(|createAudioPlayer\s*\(|useAudioPlayer\s*\(|\bloadAsync\s*\(|\bplayAsync\s*\(/.test(allCode)) add("dubbing_missing_speech_or_clip_playback");
+    const clipPlaybackRe = /Audio\.Sound|Sound\.createAsync|\bloadAsync\s*\(|\bplayAsync\s*\(|createAudioPlayer\s*\(|useAudioPlayer\s*\(/;
+    if (!clipPlaybackRe.test(allCode) && !hasFfmpegExport) add("dubbing_missing_clip_playback");
+    const capturesRecording = /=\s*await[^;]{0,140}stopAndUnloadAsync\s*\(/.test(allCode) || /\.getURI\s*\(\s*\)/.test(allCode);
+    if (/stopAndUnloadAsync\s*\(/.test(allCode) && !capturesRecording) add("recording_result_discarded");
+    const speakCalls = allCode.match(/Speech\.speak\s*\([^)]*\)/g) || [];
+    const speakUsesVariable = speakCalls.some((call) => !/Speech\.speak\s*\(\s*['"`]/.test(call));
+    if (speakCalls.length && !speakUsesVariable) add("hardcoded_speech_text");
+  }
+  const speakCallsAll = allCode.match(/Speech\.speak\s*\([^)]*\)/g) || [];
+  const speakVarAll = speakCallsAll.some((call) => !/Speech\.speak\s*\(\s*['"`]/.test(call));
+  if (speakCallsAll.length && !speakVarAll && (wantsDubbing || successWordsRe.test(allCode))) add("hardcoded_speech_text");
+  if (/(مشغل فيديو|تشغيل الفيديو|video player|play videos?)/i.test(intentText) && !hasVideoPlayback) add("video_player_missing_playback");
+  if (/(مسجل صوت|تسجيل صوت|تسجيل صوتي|audio recorder|voice recorder|record audio|record voice)/i.test(intentText) && !recordingRe.test(allCode)) add("recorder_missing_recording");
+  if (/(نطق|يقرأ بصوت|قراءة صوتية|تحويل النص (?:إلى|الى) صوت|text[- ]to[- ]speech|\btts\b|read aloud|speak the text)/i.test(intentText) && !/Speech\.speak\s*\(/.test(allCode)) add("tts_missing_speech");
+  if (/(التقاط صورة|تصوير صورة|take a picture|take picture|camera app|تطبيق كاميرا)/i.test(intentText) && !/CameraView|takePictureAsync\s*\(|launchCameraAsync\s*\(/.test(allCode)) add("camera_capture_missing_camera");
+  if (/(معرض صور|عارض صور|photo gallery|image viewer|view photos?)/i.test(intentText) && !hasImageRender) add("gallery_missing_image_render");
+  if (/(ملاحظات|قائمة مهام|مهام يومية|\bnotes?\b|\btodo\b|to-do)/i.test(intentText) && !/AsyncStorage\.(?:setItem|multiSet)\s*\(|SecureStore\.setItem\s*\(|FileSystem\.writeAsStringAsync\s*\(/.test(allCode)) add("notes_missing_persistence");
+  if (/(حاسبة|calculator)/i.test(intentText)) {
+    const hasCompute = /(?:parseFloat|Number|eval|Function)\s*\(/.test(allCode);

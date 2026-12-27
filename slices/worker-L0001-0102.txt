@@ -1,0 +1,102 @@
+// Canonical Cloudflare Worker v23: sequential provider fallback (Gemini, then Groq models,
+// then OpenRouter models). v8 adds Groq openai/gpt-oss-20b and qwen/qwen3.8-27b on the
+// existing GROQ_API_KEY and OpenRouter z-ai/glm-5.3:free on the existing OPENROUTER_API_KEY;
+// no new secret is required and existing secrets stay untouched. v9 adds optional model
+// targeting: a request field "targetProvider" or the TARGET_PROVIDER secret names one
+// provider (gemini, gemini-3.1-flash-lite, gemini-2.5-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash, gemini-3-flash-preview, gemini-helium, gemini-4-hydrogen, groq, groq-gpt-oss-20b, groq-qwen3.8-27b, groq-gpt-oss-safeguard-20b,
+// nvidia-llama-3.3-70b, cloudflare-workers-ai, openrouter, openrouter-glm-5.3,
+// openrouter-intellect-4, openrouter-flint-v1-1, openrouter-toolcall,
+// openrouter-lfm-3-1-7b, openrouter-particle-1, openrouter-nemotron-3-5-super-vl,
+// openrouter-nemotron-3-5-lightning, openrouter-nemotron-3-ultra-550b,
+// openrouter-nemotron-3-nano-omni-30b, openrouter-gemma-4-26b,
+// openrouter-gemma-4-31b) to try
+// first; the rest remain fallback in the original order.
+// v10 adds models whose request quotas are separate from the existing pools: a second
+// Gemini model (gemini-3.1-flash-lite) on the same GEMINI_API_KEY (Gemini limits are per
+// project and vary by model, so each model variation carries its own daily quota);
+// Cloudflare Workers AI (@cf/qwen/qwen3-30b-a3b-fp8) through the optional AI binding
+// (env.AI), using the account free allocation of 10,000 Neurons/day shared across
+// Workers AI models and reset daily at 00:00 UTC, skipped when no binding is set; and
+// NVIDIA NIM (meta/llama-3.3-70b-instruct) on the optional NVIDIA_API_KEY secret (free
+// NVIDIA Developer Program prototyping access), skipped when the secret is absent.
+// The independent pools run before the shared OpenRouter free pool.
+// v11 adds the remaining free text/chat Gemini models to the same GEMINI_API_KEY, each
+// under its own provider name and its own per-model project quota: gemini-2.5-flash-lite,
+// gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash, gemini-3-flash-preview,
+// gemini-helium and gemini-4-hydrogen. No new secret is required; quota exhaustion on an
+// earlier Gemini model fails over to the next Gemini model before Groq. Exact per-model
+// daily request numbers are the ones shown for this project in AI Studio (limits are per
+// project, vary by model, and RPD resets at midnight Pacific time); no fixed number is
+// assumed here. Specialist image/audio/live/TTS/embedding models and *-latest aliases
+// are intentionally excluded because they do not fit this text chat call format or name
+// the same variation as an already-listed model.
+// v12 adds the remaining Groq chat-completions model from Groq's official rate-limits
+// table, openai/gpt-oss-safeguard-20b, on the same GROQ_API_KEY under its own provider
+// name and quota row (3 RPM, 100 RPD, 2K TPM, 200K TPD, at organization level). It is a
+// safety-classification fine-tune of GPT-OSS 20B served by the same chat completions
+// endpoint, so it runs last inside the Groq block and is selectable as a target; its
+// replies may be classification-flavored rather than general answers. The former Llama
+// models llama-3.1-8b-instant and llama-3.3-70b-versatile are intentionally NOT added:
+// Groq's deprecation page shut them down on 2026-08-16 for free and developer tiers and
+// its supported-models page lists them as enterprise contact-sales only. Orpheus TTS,
+// Llama Prompt Guard classifier models and Whisper transcription models are likewise
+// excluded as non-chat specialists, as are enterprise-only preview models absent from
+// the rate-limits table (meta-models/muse-spark-open, minimaxai/minimax-m2.7).
+// v13 adds the remaining zero-pricing text-output OpenRouter free models verified in
+// OpenRouter's official model catalog on 2026-12-27, on the same OPENROUTER_API_KEY:
+// prime-intellect/intellect-4:free, recursive/flint-v1.1:free, scaledown/toolcall:free,
+// liquid/lfm-3-1.7b:free, particle-ai/particle-1:free,
+// nvidia/nemotron-3.5-super-vl:free, nvidia/nemotron-3.5-lightning:free,
+// nvidia/nemotron-3-ultra-550b-a55b:free,
+// nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free, google/gemma-4-26b-a4b-it:free
+// and google/gemma-4-31b-it:free. They run after openrouter-glm-5.3 so earlier pools
+// keep their precedence in automatic mode, and each is selectable as a target. All
+// :free models share OpenRouter's platform free counter (20 requests/minute and
+// 50/day below 10 lifetime credits, 1000/day at 10+ credits), so they add model
+// variety and per-model upstream spreading, not a new daily quota. The google/lyria-*
+// zero-pricing models are excluded because they output audio, and the
+// ~recursive/flint-latest:free and ~z-ai/glm-latest:free aliases are excluded because
+// they name the same variations already listed under their concrete ids.
+// plus deep mode (one free web search before replying) and agent mode. In agent mode the
+// client sends {"agentStep": true} once per step with accumulated agentState; the model
+// answers with one JSON action (search queries, read one https page URL, or final answer)
+// and the worker actually executes the search/read in that same step (Wikipedia and
+// DuckDuckGo Instant Answer only, no new keys) and returns the result for the next step.
+// Budgets: max 3 searches and max 4 model steps per user task; search/read failure fails
+// open with a plain note in context. The client shows every executed step live.
+// Transfer this file as a file attachment, never as formatted chat text:
+// chat and WhatsApp formatting corrupt backticks, braces and identifiers in pasted code.
+// Secrets are entered by the account owner only, interactively, via wrangler secret put.
+// Required secret: CLIENT_TOKEN (always; the worker fails closed without it).
+// Optional build-tool secret: GITHUB_TOKEN (fine-grained PAT scoped to the one build
+// repo: Contents read/write + Actions read/write) enables real in-agent Android APK
+// builds; optional var GITHUB_BUILD_REPO defaults below. Without GITHUB_TOKEN the
+// build tool reports not-configured and the agent falls back to files + commands.
+// Optional secret BUILD_LINK_SECRET signs /build-download links (defaults to CLIENT_TOKEN).
+// Provider keys enable providers; a provider with no key is skipped and logged.
+// Models were verified against provider documentation; availability inside the owner's
+// own accounts must still be confirmed there before any live request. Nothing is deployed yet.
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_MODEL_2 = 'gemini-3.1-flash-lite';
+const GEMINI_MODEL_25_LITE = 'gemini-2.5-flash-lite';
+const GEMINI_MODEL_38 = 'gemini-3.8-flash';
+const GEMINI_MODEL_36 = 'gemini-3.6-flash';
+const GEMINI_MODEL_35 = 'gemini-3.5-flash';
+const GEMINI_MODEL_3_PREVIEW = 'gemini-3-flash-preview';
+const GEMINI_MODEL_HELIUM = 'gemini-helium';
+const GEMINI_MODEL_4_HYDROGEN = 'gemini-4-hydrogen';
+const GROQ_MODEL = 'openai/gpt-oss-120b';
+const GROQ_MODEL_20B = 'openai/gpt-oss-20b';
+const GROQ_MODEL_QWEN = 'qwen/qwen3.8-27b';
+const GROQ_MODEL_SAFEGUARD = 'openai/gpt-oss-safeguard-20b';
+const OPENROUTER_MODEL = 'openrouter/free';
+const OPENROUTER_MODEL_GLM = 'z-ai/glm-5.3:free';
+const OPENROUTER_MODEL_INTELLECT = 'prime-intellect/intellect-4:free';
+const OPENROUTER_MODEL_FLINT = 'recursive/flint-v1.1:free';
+const OPENROUTER_MODEL_TOOLCALL = 'scaledown/toolcall:free';
+const OPENROUTER_MODEL_LFM = 'liquid/lfm-3-1.7b:free';
+const OPENROUTER_MODEL_PARTICLE = 'particle-ai/particle-1:free';
+const OPENROUTER_MODEL_NEMOTRON_VL = 'nvidia/nemotron-3.5-super-vl:free';
+const OPENROUTER_MODEL_NEMOTRON_LIGHTNING = 'nvidia/nemotron-3.5-lightning:free';
+const OPENROUTER_MODEL_NEMOTRON_ULTRA = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+const OPENROUTER_MODEL_NEMOTRON_NANO = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free';

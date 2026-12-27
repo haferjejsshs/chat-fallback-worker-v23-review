@@ -1,0 +1,193 @@
+  const buildImperative = /(ابني|ابنِ|أنشئ|انشئ|اصنع|صمم|سوي|اعمل|build|create|make me|implement)/i.test(v);
+  if (buildImperative && !whereWord) return false;
+  if (whereWord && appWord) return true;
+  if (/^\s*(وينه|فينه|وينها|وينهه)\s*[؟?]?\s*$/.test(v)) return true;
+  if (/(اكتمل البناء|خلص البناء|سلمني|سلم التطبيق|رابط تحميل)/.test(v)) return true;
+  if (/(تطبيق|APK|ابك).{0,12}(جاهز|اكتمل|خلص)|(جاهز|اكتمل).{0,12}(تطبيق|APK|البناء)/.test(v)) return true;
+  if (/\b(where is|is it ready|deliver me|deliver the|download link)\b/i.test(v) && /\b(app|apk|build|download|link)\b/i.test(v)) return true;
+  return false;
+}
+
+function matchBuildStatusRunId(messages, currentText) {
+  if (!isBuildWhereIntent(currentText)) return '';
+  const list = Array.isArray(messages) ? messages : [];
+  let lastUserIndex = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i] && list[i].role === 'user') { lastUserIndex = i; break; }
+  }
+  if (lastUserIndex === -1) return '';
+  for (let i = lastUserIndex - 1; i >= 0; i--) {
+    const m = list[i];
+    if (!m || m.role !== 'assistant') continue;
+    const t = String(m.content || '');
+    if (!/(بناء|تشغيل|APK|build|run|تحميل)/i.test(t)) continue;
+    const mm = t.match(/(?:رقم التشغيل|Run number|runId)[:\s]*(\d{9,20})/) || t.match(/\b(\d{9,20})\b/);
+    if (mm) return mm[1];
+  }
+  return '';
+}
+
+function matchBuildFollowUp(text) {
+  const value = String(text || '');
+  let match = value.match(/(?:تابع|تحقق من|واصل|حالة)\s+البناء\D{0,24}?(\d{6,20})/);
+  if (match) return match[1];
+  match = value.match(/build\s*(?:status|run)?\D{0,12}?(\d{6,20})/i);
+  return match ? match[1] : '';
+}
+
+async function hmacSha256Hex(secret, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, enc.encode(message));
+  return Array.from(new Uint8Array(mac)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function signBuildDownloadUrl(env, origin, runId) {
+  const secret = env && (env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) ? String(env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) : '';
+  if (!secret || !origin) return '';
+  const exp = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
+  const sig = await hmacSha256Hex(secret, String(runId) + '.' + exp);
+  return origin + '/build-download?run=' + encodeURIComponent(runId) + '&exp=' + exp + '&sig=' + sig;
+}
+
+function buildUnavailableBlock(reason, rejected) {
+  return (
+    'BUILD_UNAVAILABLE reason=' + reason + ' rejectedFiles=' + (rejected && rejected.length ? rejected.join(', ') : 'none') +
+    '. The automatic Android build did not start. Instruction: finish now in the user language with the complete project files organized by filename and the exact external build commands for a machine or build service with JDK 17, Android SDK and the Gradle wrapper: ./gradlew assembleDebug for debug or ./gradlew assembleRelease for release. Say in one short sentence that the automatic build is not set up or could not start here. Never claim an APK was built or attached.'
+  );
+}
+
+const DUBBER_TEMPLATE_APP_JS = `import React, { useState } from 'react';
+import { Alert, Button, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Audio, Video } from 'expo-av';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import * as Speech from 'expo-speech';
+import { FFmpegKit, ReturnCode } from 'ffmpeg-kit-react-native';
+
+export default function App() {
+  const [videoPath, setVideoPath] = useState(null);
+  const [videoUri, setVideoUri] = useState(null);
+  const [subtitle, setSubtitle] = useState('');
+  const [recording, setRecording] = useState(null);
+  const [clips, setClips] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [dubbedUri, setDubbedUri] = useState(null);
+  const [status, setStatus] = useState('اختر فيديو ثم سجّل صوتك ثم أنشئ الفيديو المدبلج.');
+
+  const pickVideo = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: 'video/*', copyToCacheDirectory: true });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      let localPath = asset.uri;
+      if (!asset.uri.startsWith('file://')) {
+        localPath = FileSystem.documentDirectory + 'input-video.mp4';
+        await FileSystem.copyAsync({ from: asset.uri, to: localPath });
+      }
+      setVideoPath(localPath);
+      setVideoUri(asset.uri);
+      setDubbedUri(null);
+      setStatus('تم اختيار الفيديو. سجّل صوتك ثم اضغط إنشاء الفيديو المدبلج.');
+    } catch (e) {
+      Alert.alert('خطأ', 'تعذر اختيار الفيديو');
+    }
+  };
+
+  const startRecording = async () => {
+    try {
+      const permission = await Audio.requestPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('تنبيه', 'يلزم إذن الميكروفون للتسجيل');
+        return;
+      }
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
+      const rec = new Audio.Recording();
+      await rec.prepareToRecordAsync(Audio.RECORDING_OPTIONS_PRESET_HIGH_QUALITY);
+      await rec.startAsync();
+      setRecording(rec);
+      setStatus('التسجيل جارٍ الآن. تكلّم ثم أوقف التسجيل.');
+    } catch (e) {
+      Alert.alert('خطأ', 'تعذر بدء التسجيل');
+    }
+  };
+
+  const stopRecording = async () => {
+    try {
+      const rec = recording;
+      if (!rec) return;
+      const stopped = await rec.stopAndUnloadAsync();
+      const clipUri = (stopped && stopped.uri) || rec.getURI();
+      setRecording(null);
+      if (clipUri) {
+        setClips((prev) => prev.concat([{ uri: clipUri }]));
+        setStatus('تم حفظ المقطع الصوتي. يمكنك إنشاء الفيديو المدبلج الآن.');
+      }
+    } catch (e) {
+      Alert.alert('خطأ', 'تعذر إيقاف التسجيل');
+    }
+  };
+
+  const playLastClip = async () => {
+    const clip = clips[clips.length - 1];
+    if (!clip) {
+      Alert.alert('تنبيه', 'سجّل مقطعًا صوتيًا أولًا');
+      return;
+    }
+    try {
+      const sound = new Audio.Sound();
+      await sound.loadAsync({ uri: clip.uri });
+      await sound.playAsync();
+    } catch (e) {
+      Alert.alert('خطأ', 'تعذر تشغيل المقطع');
+    }
+  };
+
+  const speakLine = () => {
+    const spokenText = subtitle.trim();
+    if (!spokenText) {
+      Alert.alert('تنبيه', 'اكتب النص أولًا في خانة النص');
+      return;
+    }
+    Speech.speak(spokenText, { language: 'ar' });
+  };
+
+  const createDubbedVideo = async () => {
+    const clip = clips[clips.length - 1];
+    if (!videoPath) {
+      Alert.alert('تنبيه', 'اختر فيديو أولًا');
+      return;
+    }
+    if (!clip) {
+      Alert.alert('تنبيه', 'سجّل صوتك أولًا ثم أنشئ الفيديو المدبلج');
+      return;
+    }
+    try {
+      setBusy(true);
+      setStatus('جارٍ إنشاء الفيديو المدبلج داخل الهاتف...');
+      const outputPath = FileSystem.documentDirectory + 'dubbed-video.mp4';
+      const command = '-y -i "' + videoPath + '" -i "' + clip.uri + '" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -shortest "' + outputPath + '"';
+      const session = await FFmpegKit.executeAsync(command);
+      const returnCode = await session.getReturnCode();
+      if (ReturnCode.isSuccess(returnCode)) {
+        setDubbedUri(outputPath);
+        setStatus('تم إنشاء الفيديو المدبلج. شغّله أو شاركه من الأسفل.');
+        Alert.alert('تم', 'تم إنشاء الفيديو المدبلج');
+      } else {
+        const logs = await session.getAllLogsAsString();
+        setStatus('فشل إنشاء الفيديو المدبلج. آخر التفاصيل: ' + String(logs || '').slice(-300));
+        Alert.alert('خطأ', 'فشل إنشاء الفيديو المدبلج');
+      }
+    } catch (e) {
+      setStatus('فشل إنشاء الفيديو المدبلج');
+      Alert.alert('خطأ', 'فشل إنشاء الفيديو المدبلج');
+    }
+    setBusy(false);
+  };
+
+  const shareDubbed = async () => {
+    if (!dubbedUri) {
+      Alert.alert('تنبيه', 'أنشئ الفيديو المدبلج أولًا');
+      return;
+    }

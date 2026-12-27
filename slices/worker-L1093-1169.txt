@@ -1,0 +1,77 @@
+    await Sharing.shareAsync(dubbedUri);
+  };
+
+  const shownUri = dubbedUri || videoUri;
+  return React.createElement(
+    ScrollView,
+    { style: styles.container },
+    React.createElement(Text, { style: styles.title }, 'Video Dubber'),
+    shownUri
+      ? React.createElement(Video, { source: { uri: shownUri }, style: styles.video, useNativeControls: true })
+      : React.createElement(Text, { style: styles.meta }, 'لا يوجد فيديو بعد. اختر فيديو للبدء.'),
+    React.createElement(TextInput, { style: styles.input, value: subtitle, onChangeText: setSubtitle, placeholder: 'اكتب نص النطق للتشغيل الصوتي' }),
+    React.createElement(Button, { title: 'اختيار فيديو', onPress: pickVideo }),
+    React.createElement(Button, { title: recording ? 'إيقاف التسجيل وحفظ المقطع' : 'بدء التسجيل', onPress: recording ? stopRecording : startRecording }),
+    React.createElement(Button, { title: 'تشغيل آخر مقطع صوتي', onPress: playLastClip }),
+    React.createElement(Button, { title: 'نطق النص', onPress: speakLine }),
+    React.createElement(Text, { style: styles.meta }, clips.length + ' مقطع صوتي مسجل'),
+    React.createElement(Button, { title: busy ? 'جارٍ الإنشاء...' : 'إنشاء الفيديو المدبلج', onPress: createDubbedVideo }),
+    React.createElement(Button, { title: 'مشاركة الفيديو المدبلج', onPress: shareDubbed }),
+    React.createElement(Text, { style: styles.meta }, status),
+    React.createElement(Text, { style: styles.meta }, 'التصدير يدمج آخر مقطع صوتي مسجل داخل الفيديو لينشئ ملف فيديو مدبلجًا. النص المنطوق بجهاز الهاتف للتشغيل فقط ولا يُحفظ داخل الملف.')
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, padding: 16, backgroundColor: '#ffffff' },
+  title: { fontSize: 24, fontWeight: 'bold', marginBottom: 12, textAlign: 'center' },
+  video: { width: '100%', height: 240, backgroundColor: '#000000', marginBottom: 12 },
+  input: { borderWidth: 1, borderColor: '#999999', borderRadius: 6, padding: 10, marginBottom: 12 },
+  meta: { fontSize: 14, color: '#555555', marginTop: 10, marginBottom: 10, textAlign: 'center' },
+});
+`;
+function dubberTemplateAction(appName) {
+  const safeName = String(appName || 'VideoDubber').slice(0, 60) || 'VideoDubber';
+  return {
+    action: 'build_app',
+    appName: safeName,
+    files: {
+      'App.js': DUBBER_TEMPLATE_APP_JS,
+      'package.json': JSON.stringify({ name: 'video-dubber', version: '1.0.0', main: 'index.js', scripts: { start: 'expo start' }, dependencies: { expo: '~52.0.0', react: '18.3.1', 'react-native': '0.76.9', '@babel/core': '^7.20.0', 'babel-preset-expo': '~12.0.0', 'expo-asset': '~11.0.5', 'expo-av': '~15.0.1', 'expo-document-picker': '~13.0.3', 'expo-file-system': '~18.0.5', 'expo-sharing': '~13.0.1', 'expo-speech': '~13.0.0', 'ffmpeg-kit-react-native': '6.0.2' } }, null, 2),
+      'app.json': JSON.stringify({ expo: { name: safeName, slug: 'video-dubber-studio', version: '1.0.0', orientation: 'portrait', scheme: 'videodubber', android: { package: 'com.chatfallback.videodubber' } } }, null, 2),
+      'babel.config.js': ['module.exports = function (api) {', '  api.cache(true);', '  return { presets: [\'babel-preset-expo\'] };', '};'].join(String.fromCharCode(10)) + String.fromCharCode(10),
+      'index.js': ['import { registerRootComponent } from \'expo\';', 'import App from \'./App\';', 'registerRootComponent(App);'].join(String.fromCharCode(10)) + String.fromCharCode(10),
+    },
+  };
+}
+async function startAgentBuild(env, action, origin, requestText) {
+  const cfg = buildConfig(env);
+  const unavailable = (reason, rejected) => ({
+    ok: false, state: 'unavailable', reason, runId: '', runUrl: '', sourceUrl: '', sourceTitle: '', label: 'بناء تطبيق أندرويد',
+    contextBlock: buildUnavailableBlock(reason, rejected),
+  });
+  const sanitized = sanitizeBuildFiles(action.files);
+  if (sanitized.placeholder) {
+    return {
+      ok: false, state: 'rejected', reason: 'placeholder_server_url', runId: '', runUrl: '', sourceUrl: '', sourceTitle: '', label: action.appName || 'بناء تطبيق أندرويد',
+      contextBlock:
+        'BUILD_REJECTED reason=placeholder_server_url rejectedFiles=' + sanitized.rejected.join(', ') +
+        '. No build was started and no GitHub calls were made. Instruction: do not finish and do not explain limitations as the whole answer. Immediately output build_app again with a complete rewritten project: remove every placeholder or invented endpoint (your-server-url.com, api.yourserver.com, your-domain, example.com, localhost API) and every upload-only stub. Every feature must work completely on the phone offline using only the Expo packages included in package.json with exact SDK 52 versions (expo-av playback/recording, expo-speech text-to-speech, expo-file-system, expo-sharing, AsyncStorage, expo-image-picker, expo-camera, expo-location). If the original request needs a backend or a speech-to-text or translation service, implement the closest complete on-device behavior instead and mention that single limit in one short sentence after the build starts. Merging a recorded clip into a video file is available on-device with ffmpeg-kit-react-native 6.0.2: use FFmpegKit.executeAsync with real expo-file-system paths (map video stream from the picked video and audio stream from the captured recording, -c:v copy -c:a aac -shortest), check ReturnCode.isSuccess, then play and share the created file. Never invent a URL the user did not give exactly.',
+    };
+  }
+  if (sanitized.fakeStub) {
+    return {
+      ok: false, state: 'rejected', reason: 'fake_success_stub', runId: '', runUrl: '', sourceUrl: '', sourceTitle: '', label: action.appName || 'بناء تطبيق أندرويد',
+      contextBlock:
+        'BUILD_REJECTED reason=fake_success_stub rejectedFiles=' + sanitized.rejected.join(', ') +
+        '. No build was started and no GitHub calls were made. Instruction: do not finish and do not explain limitations as the whole answer. Immediately output build_app again with a complete rewritten project that actually uses the picked file: never pick a video, document, or image and then show a processing-complete or success alert without playing, opening, recording over, reading, converting, or sharing that file with a real imported library; that fake local processing stub is rejected even with no URL. Never mention FFmpeg unless a real ffmpeg package is included in package.json and actually called in code. For a video dubbing app use expo-av plus ffmpeg-kit-react-native 6.0.2: play the picked video in a Video component, record voice clips with Audio.Recording capturing each finished URI into state, merge the last recorded clip into a created dubbed video file with FFmpegKit.executeAsync using real expo-file-system paths and a ReturnCode.isSuccess check, play clip previews with Audio.Sound, use expo-speech only for lines that play aloud, render the picked file and the created file in the UI, and share the created file with expo-sharing. Every imported package must be in package.json with an exact Expo SDK 52 version.',
+    };
+  }
+  if (!cfg.configured) return unavailable('build_not_configured');
+  if (sanitized.files.length === 0) return unavailable('invalid_project_files', sanitized.rejected);
+  const quality = validateBuildQuality(sanitized.files, requestText || "", action.appName || "");
+  if (!quality.ok) {
+    return {
+      ok: false, state: "rejected", reason: "incomplete_app", issues: quality.issues, runId: "", runUrl: "", sourceUrl: "", sourceTitle: "", label: action.appName || "بناء تطبيق أندرويد",
+      contextBlock:
+        "BUILD_REJECTED reason=incomplete_app issues=" + quality.issues.join(",") + " rejectedFiles=" + sanitized.rejected.join(", ") +

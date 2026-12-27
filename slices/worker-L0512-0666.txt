@@ -1,0 +1,155 @@
+  let repo = env && env.GITHUB_BUILD_REPO ? String(env.GITHUB_BUILD_REPO).trim() : BUILD_DEFAULT_REPO;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) repo = BUILD_DEFAULT_REPO;
+  return { token, repo, configured: Boolean(token) };
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function githubApi(env, method, path, body) {
+  const cfg = buildConfig(env);
+  if (!cfg.token) return { status: 0, data: null };
+  const headers = {
+    Authorization: 'Bearer ' + cfg.token,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'chat-fallback-worker/23',
+  };
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch('https://api.github.com' + path, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text().catch(() => '');
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch (e) { data = null; }
+  }
+  return { status: res.status, data };
+}
+
+function sanitizeBuildFiles(rawFiles) {
+  const rejected = [];
+  const files = [];
+  let total = 0;
+  if (!rawFiles || typeof rawFiles !== 'object' || Array.isArray(rawFiles)) {
+    return { files, rejected: ['invalid_files_object'] };
+  }
+  for (const entry of Object.entries(rawFiles)) {
+    const path = String(entry[0] || '').trim().replace(/\\/g, '/');
+    const content = entry[1];
+    const reject = (why) => rejected.push(path + ' (' + why + ')');
+    if (!path || path.length > 180) { reject('bad_path'); continue; }
+    if (path.startsWith('/') || path.indexOf('\0') >= 0) { reject('bad_path'); continue; }
+    const parts = path.split('/');
+    if (parts.some((part) => !part || part === '.' || part === '..')) { reject('bad_path'); continue; }
+    const lowerParts = parts.map((part) => part.toLowerCase());
+    if (
+      lowerParts[0] === '.github' ||
+      lowerParts.indexOf('.git') >= 0 ||
+      lowerParts.indexOf('node_modules') >= 0 ||
+      lowerParts.indexOf('android') >= 0 ||
+      lowerParts.indexOf('ios') >= 0
+    ) { reject('blocked_path'); continue; }
+    const base = lowerParts[lowerParts.length - 1];
+    if (base.startsWith('.env')) { reject('env_file'); continue; }
+    if (typeof content !== 'string') { reject('not_text'); continue; }
+    if (content.length > MAX_BUILD_FILE_CHARS) { reject('too_large'); continue; }
+    total += content.length;
+    if (total > MAX_BUILD_TOTAL_CHARS) { reject('total_too_large'); continue; }
+    if (files.length >= MAX_BUILD_FILES) { reject('too_many_files'); continue; }
+    files.push({ path, content });
+  }
+  const paths = new Set(files.map((file) => file.path));
+  const hasEntry = ['App.js', 'app.js', 'App.tsx', 'app.tsx', 'index.js'].some((name) => paths.has(name));
+  if (!paths.has('package.json') || !hasEntry) {
+    return { files: [], rejected: rejected.concat(['missing_package_or_entry']) };
+  }
+  const placeholderRe = /your[-_]?server|your[-_]?api|your[-_]?domain|your[-_]?website|example\.com|https?:\/\/(localhost|127\.0\.0\.1)([:/]|$)/i;
+  const placeholderFiles = files.filter((file) => placeholderRe.test(file.content)).map((file) => file.path);
+  if (placeholderFiles.length) {
+    return { files: [], rejected: rejected.concat(['placeholder_server_url:' + placeholderFiles.join(',')]), placeholder: true };
+  }
+  const pkgText = (files.find((file) => file.path === 'package.json') || {}).content || '';
+  const allText = files.map((file) => file.content).join('\n');
+  const pickerRe = /getDocumentAsync|getImageAsync|launchImageLibraryAsync|launchCameraAsync|DocumentPicker|ImagePicker|getAudioAsync/;
+  const successClaimRe = /تمت المعالجة بنجاح|تمت معالجته بنجاح|نجحت المعالجة|معالجة محلي|يتم (?:دمج|معالجة)|تم بنجاح|Dubbing complete|Processing complete|processing complete|dubbing complete/i;
+  const capabilityRe = /expo-av|expo-speech|expo-file-system|expo-sharing|expo-image-manipulator|ffmpeg-kit|react-native-ffmpeg|Audio\.Recording|Speech\.speak|createAudioPlayer|useVideoPlayer|shareAsync|readAsStringAsync|getInfoAsync/;
+  const tagCapabilityRe = new RegExp(String.fromCharCode(60) + '(Video|Image)[\\s>]');
+  const mentionsFfmpeg = /ffmpeg/i.test(allText);
+  const fakeFfmpegClaim = mentionsFfmpeg && !/ffmpeg/i.test(pkgText) && (successClaimRe.test(allText) || pickerRe.test(allText));
+  const fakePickerSuccess = pickerRe.test(allText) && successClaimRe.test(allText) && !capabilityRe.test(allText) && !tagCapabilityRe.test(allText);
+  if (fakeFfmpegClaim || fakePickerSuccess) {
+    const fakeFiles = files.filter((file) => successClaimRe.test(file.content) || /ffmpeg/i.test(file.content)).map((file) => file.path);
+    return { files: [], rejected: rejected.concat(['fake_success_stub:' + (fakeFiles.join(',') || 'App.js')]), fakeStub: true };
+  }
+  return { files, rejected };
+}
+
+
+function validateBuildQuality(files, requestText, appName) {
+  const issues = [];
+  const add = (code) => { if (issues.indexOf(code) === -1) issues.push(code); };
+  const list = Array.isArray(files) ? files : [];
+  const codeFiles = list.filter((file) => /\.(js|jsx|ts|tsx)$/i.test(file.path));
+  const allCode = codeFiles.map((file) => file.content).join("\n");
+  const codeNoBlockComments = allCode.replace(/\/\*[\s\S]*?\*\//g, "");
+  const lt = String.fromCharCode(60);
+  const pkgFile = list.find((file) => file.path === "package.json") || null;
+  let pkg = {};
+  if (pkgFile) {
+    try { pkg = JSON.parse(pkgFile.content); } catch (e) { add("invalid_package_json"); pkg = {}; }
+  } else {
+    add("invalid_package_json");
+  }
+  const depVersions = {};
+  const collectDeps = (obj) => {
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      for (const entry of Object.entries(obj)) depVersions[entry[0]] = String(entry[1] || "");
+    }
+  };
+  collectDeps(pkg.dependencies);
+  collectDeps(pkg.devDependencies);
+  const deps = new Set(Object.keys(depVersions));
+  for (const dep of Object.keys(depVersions)) {
+    const version = depVersions[dep].trim();
+    if (!version || /^(latest|\*|x)$/i.test(version)) add("unpinned_dependency:" + dep);
+  }
+  const packageNameOf = (spec) => {
+    if (!spec || spec.charAt(0) === "." || spec.charAt(0) === "/") return "";
+    const parts = spec.split("/");
+    if (spec.charAt(0) === "@") return parts.slice(0, 2).join("/");
+    return parts[0] || "";
+  };
+  const importSpecs = [];
+  const importRe = /import\s+(?:type\s+)?(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+  let match;
+  while ((match = importRe.exec(allCode)) !== null) importSpecs.push(match[1]);
+  const requireRe = /require\(\s*['"]([^'"]+)['"]\s*\)/g;
+  while ((match = requireRe.exec(allCode)) !== null) importSpecs.push(match[1]);
+  const corePackages = new Set(["react", "react-native", "expo"]);
+  for (const spec of importSpecs) {
+    const name = packageNameOf(spec);
+    if (name && !deps.has(name) && !corePackages.has(name)) add("missing_dependency:" + name);
+  }
+  const defined = new Set();
+  const definedRe = /(?:function\s+|const\s+|let\s+|var\s+|class\s+)([A-Za-z_$][\w$]*)/g;
+  while ((match = definedRe.exec(allCode)) !== null) defined.add(match[1]);
+  const destructureRe = /(?:const|let|var)\s*\[([^\]]*)\]/g;
+  while ((match = destructureRe.exec(allCode)) !== null) {
+    for (const part of match[1].split(",")) {
+      const clean = part.trim().split("=")[0].trim();
+      if (/^[A-Za-z_$][\w$]*$/.test(clean)) defined.add(clean);
+    }
+  }
+  const keywords = new Set(["if", "for", "while", "switch", "catch", "return", "else", "function", "async", "await", "new", "typeof"]);
+  const methodRe = /(?:^|\n)\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)\n]*\)\s*\{/g;
+  while ((match = methodRe.exec(allCode)) !== null) {
+    if (!keywords.has(match[1])) defined.add(match[1]);
+  }
+  const importStmtRe = /import\s+([^'";]+?)\s+from\s+['"][^'"]+['"]/g;
+  while ((match = importStmtRe.exec(allCode)) !== null) {
+    const clause = match[1];
+    const ns = clause.match(/\*\s+as\s+([A-Za-z_$][\w$]*)/);

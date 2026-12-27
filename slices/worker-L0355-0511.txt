@@ -1,0 +1,157 @@
+const AGENT_CORRECTION = 'Correction: your previous answer only listed things you say you cannot do and/or asked the user for approval instead of doing the task. That is not acceptable here. Answer now in plain text in the user language (no JSON, no Markdown emphasis characters) and deliver the complete requested thing: full code, exact commands, and file contents ready to copy and run. Do not list abilities or inabilities, do not narrate limitations before the deliverable, and do not ask whether the user agrees. If a step cannot literally run here, give the exact run or deploy commands instead of explaining that you cannot run it. Do not refer the user to a previous answer in place of delivering the complete thing in this answer.';
+const AGENT_LAST_STEP = 'This is your last step. Answer now in plain text (no JSON and no Markdown emphasis characters) in the user language using the sources above. If the sources do not cover part of the question, say so instead of inventing details.';
+const AGENT_BUILD_DELIVERY = 'Correction: this is a build or create request. Do not search the web for it and do not use the task sentence as a search query. Answer now in plain text in the user language (no JSON, no Markdown emphasis characters) and deliver the complete requested thing in this answer: full code, exact commands, and file contents ready to copy and run, organized by file name when more than one file is needed. Do not refer the user to a previous answer instead of delivering it here, do not list abilities or inabilities, and do not ask whether the user agrees. For an Android app or APK request, state in one short sentence in the user language that this chat has no Android SDK, JDK, or Gradle execution environment and cannot compile or attach an APK, then deliver all project files in this answer and the exact external build commands for a machine or build service with JDK 17, Android SDK, and the Gradle wrapper: ./gradlew assembleDebug from the gradlew directory for debug, or ./gradlew assembleRelease for release. Never claim the tools were installed or the build was run here. If the user explicitly asked for an actual built APK to be delivered, output only the build_app JSON action with the complete Expo React Native project files instead of plain text, because the build server compiles it. Otherwise deliver plain text as above.';
+
+const AGENT_BUDGET_MSG = 'Agent step budget exhausted before a final answer was produced. Sources collected so far are listed below.';
+
+const TRIVIAL_AGENT_TURNS = new Set([
+  'hi', 'hello', 'hey', 'thanks', 'thank you', 'ok', 'okay', 'yes', 'no', 'test', 'testing',
+  'سلام', 'السلام عليكم', 'السلام عليكم ورحمة الله', 'مرحبا', 'أهلا', 'اهلا', 'أهلاً', 'هلا',
+  'شكرا', 'شكراً', 'تمام', 'نعم', 'لا', 'من انت', 'من أنت', 'انت من', 'ما اسمك', 'كيف حالك', 'اخبارك', 'أخبارك',
+  'تجربة', 'اختبار', 'السلام',
+]);
+
+function lastUserText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') return messages[i].content;
+  }
+  return '';
+}
+
+function isTrivialAgentTurn(text) {
+  const normalized = String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[?.!؟،,؛:]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return true;
+  if (TRIVIAL_AGENT_TURNS.has(normalized)) return true;
+  return false;
+}
+
+function normalizeForAgentMatch(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[ً-ٰٟ]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const BUILD_TASK_HINTS = [
+  'ابنِ', 'ابني', 'أنشئ', 'انشئ', 'اصنع', 'صمم', 'صلح', 'أصلح', 'اكتب كود', 'اكتب لي كود', 'برمج', 'نفذ', 'نفّذ', 'جهز', 'حضّر', 'حضر',
+  'build', 'create', 'make me', 'write code', 'implement', 'fix this', 'code for', 'app for', 'سوي', 'اعمل', 'ابني تطبيق', 'بناء تطبيق', 'flutter', 'fastapi', 'apk',
+];
+
+function isBuildTaskTurn(text) {
+  const t = normalizeForAgentMatch(text);
+  return BUILD_TASK_HINTS.some((h) => t.includes(normalizeForAgentMatch(h)));
+}
+
+const INABILITY_PHRASES = [
+  'لا أستطيع', 'لا استطيع', 'لا يمكنني', 'لا يمكن لي', 'لا أقدر', 'غير قادر', 'لست قادرا', 'لست قادرًا', 'لا أملك', 'لا املك',
+  "i can't", 'i cannot', "i'm unable", 'i am unable', 'unable to', 'not able to',
+];
+
+const APPROVAL_ASK_PATTERN = /هل توافق|هل تؤيد|إن وافقت|ان وافقت|إذا وافقت|اذا وافقت|بموافقتك|do you agree|if you agree|if you approve|shall i|should i proceed/i;
+
+function inabilityCount(text) {
+  const t = String(text || '').toLowerCase();
+  let total = 0;
+  for (const phrase of INABILITY_PHRASES) {
+    total += t.split(phrase).length - 1;
+  }
+  return total;
+}
+
+function isRefusalStyleFinal(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  const count = inabilityCount(text);
+  if (count >= 2) return true;
+  return count >= 1 && APPROVAL_ASK_PATTERN.test(text);
+}
+
+function isReferralStyleFinal(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  const t = normalizeForAgentMatch(text);
+  const refersBack =
+    t.includes('في الرد السابق') ||
+    t.includes('في الرسالة السابقه') ||
+    t.includes('كما ذكرت سابقا') ||
+    t.includes('كما في الرد السابق') ||
+    t.includes('from the previous answer') ||
+    t.includes('in the previous answer') ||
+    t.includes('see my previous');
+  if (!refersBack) return false;
+  return !/(from\s+\w+\s+import|import\s+\w+|function\s+\w+\s*\(|def\s+\w+\s*\(|flutter\s+build|npm\s+run|pip\s+install|uvicorn)/.test(text);
+}
+
+function shouldForceAgentSearch(messages, state) {
+  if (!state || state.searches > 0) return false;
+  const last = lastUserText(messages);
+  return !!String(last || '').trim() && !isTrivialAgentTurn(last) && !isBuildTaskTurn(last);
+}
+
+
+function parseAgentAction(text) {
+  if (typeof text !== 'string') return null;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let obj;
+  try {
+    obj = JSON.parse(text.slice(start, end + 1));
+  } catch (e) {
+    return null;
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  if (obj.action === 'search') {
+    const queries = Array.isArray(obj.queries)
+      ? obj.queries
+          .filter((q) => typeof q === 'string' && q.trim())
+          .map((q) => q.trim().slice(0, MAX_QUERY_CHARS))
+          .slice(0, 2)
+      : [];
+    return queries.length > 0 ? { action: 'search', queries } : null;
+  }
+  if (obj.action === 'read') {
+    const url = typeof obj.url === 'string' ? obj.url.trim() : '';
+    return url ? { action: 'read', url: url.slice(0, 1000) } : null;
+  }
+  if (obj.action === 'build_status') {
+    const runId = typeof obj.runId === 'string' || typeof obj.runId === 'number' ? String(obj.runId).trim() : '';
+    return /^\d{5,20}$/.test(runId) ? { action: 'build_status', runId } : null;
+  }
+  if (obj.action === 'build_app') {
+    if (!obj.files || typeof obj.files !== 'object' || Array.isArray(obj.files)) return null;
+    const files = {};
+    for (const entry of Object.entries(obj.files)) {
+      const path = entry[0];
+      const content = entry[1];
+      if (typeof path !== 'string' || typeof content !== 'string') continue;
+      if (Object.keys(files).length >= MAX_BUILD_FILES) break;
+      files[path.slice(0, 200)] = content.slice(0, MAX_BUILD_FILE_CHARS + 1);
+    }
+    if (Object.keys(files).length === 0) return null;
+    return {
+      action: 'build_app',
+      appName: typeof obj.appName === 'string' ? obj.appName.trim().slice(0, 80) : '',
+      files,
+    };
+  }
+  if (obj.action === 'final' && typeof obj.answer === 'string' && obj.answer.trim()) {
+    return { action: 'final', answer: obj.answer.slice(0, MAX_CONTENT_CHARS) };
+  }
+  return null;
+}
+
+
+const BUILD_ARTIFACT_NAME = 'app-apk';
+const BUILD_DEFAULT_REPO = 'haferjejsshs/chatfallback-builds';
+const BUILD_WORKFLOW_FILE = 'build-apk.yml';
+
+function buildConfig(env) {
+  const token = env && env.GITHUB_TOKEN ? String(env.GITHUB_TOKEN).trim() : '';

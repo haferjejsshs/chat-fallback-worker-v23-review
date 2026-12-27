@@ -1,0 +1,137 @@
+    const lower = p.toLowerCase();
+    const parts = lower.split("/");
+    if (parts[0] === ".github" || parts.indexOf("node_modules") >= 0 || parts.indexOf("android") >= 0 || parts.indexOf("ios") >= 0) continue;
+    if (lower.startsWith(".env")) continue;
+    if (!/\.(js|jsx|ts|tsx|json)$/.test(lower)) continue;
+    let priority = 5;
+    if (p === "package.json") priority = 0;
+    else if (p === "App.js" || p === "app.js" || p === "App.tsx" || p === "app.tsx") priority = 1;
+    else if (p === "app.json") priority = 2;
+    else if (p === "index.js") priority = 3;
+    else if (p === "babel.config.js") priority = 4;
+    wanted.push({ path: p, sha: entry.sha, size: entry.size || 0, priority });
+  }
+  wanted.sort((a, b) => a.priority - b.priority);
+  const chosen = wanted.slice(0, 12);
+  for (const item of chosen) {
+    if (!item.sha || item.size > 120000) continue;
+    const blobRes = await githubApi(env, "GET", "/repos/" + repo + "/git/blobs/" + item.sha);
+    const data = blobRes.data || {};
+    if (!data.content) continue;
+    try { files[item.path] = decodeBase64Text(data.content); } catch (e) {}
+  }
+  return files;
+}
+
+async function attemptBuildRepair(env, failedOutcome, action, origin, messages, targetProvider) {
+  try {
+    const cfg = buildConfig(env);
+    if (!cfg.configured) return null;
+    const runId = String((failedOutcome && failedOutcome.runId) || (action && action.runId) || "");
+    if (!/^\d{5,20}$/.test(runId)) return null;
+    const runRes = await githubApi(env, "GET", "/repos/" + cfg.repo + "/actions/runs/" + runId);
+    const run = runRes.data || {};
+    const branch = run.head_branch || (failedOutcome && failedOutcome.branch) || "";
+    const commitMessage = run.head_commit && run.head_commit.message ? String(run.head_commit.message) : "";
+    if (!branch || commitMessage.indexOf("Agent repair of run") !== -1) return null;
+    const jobsRes = await githubApi(env, "GET", "/repos/" + cfg.repo + "/actions/runs/" + runId + "/jobs?per_page=20");
+    const jobs = jobsRes.data && Array.isArray(jobsRes.data.jobs) ? jobsRes.data.jobs : [];
+    const job = jobs.find((item) => item && item.conclusion === "failure") || jobs[0] || null;
+    let logText = "";
+    if (job && job.id) {
+      const logRes = await githubText(env, "GET", "/repos/" + cfg.repo + "/actions/jobs/" + job.id + "/logs");
+      if (logRes.status >= 200 && 300 > logRes.status) logText = logRes.text || "";
+    }
+    const excerpt = extractBuildErrorExcerpt(logText) || "No readable log lines were returned by GitHub.";
+    const files = await fetchBranchProjectFiles(env, cfg.repo, branch);
+    const names = Object.keys(files);
+    const hasEntry = ["App.js", "app.js", "App.tsx", "app.tsx", "index.js"].some((name) => names.indexOf(name) >= 0);
+    if (!files["package.json"] || !hasEntry) return null;
+    let repairKvKey = "";
+    try {
+      const kvStore = env && env.BUILD_STATE_KV ? env.BUILD_STATE_KV : null;
+      if (kvStore && typeof kvStore.get === "function") {
+        let slug = "";
+        try { const parsedPkg = JSON.parse(files["package.json"]); slug = String(parsedPkg.name || ""); } catch (e) { slug = ""; }
+        if (!slug && files["app.json"]) { try { const parsedApp = JSON.parse(files["app.json"]); slug = String((parsedApp.expo && parsedApp.expo.slug) || ""); } catch (e) { slug = ""; } }
+        slug = slug.trim().toLowerCase();
+        if (slug) {
+          repairKvKey = "build-repair:" + slug;
+          const priorRepair = await kvStore.get(repairKvKey);
+          if (priorRepair && Number(priorRepair) >= 1) return null;
+        }
+      }
+    } catch (e) { repairKvKey = ""; }
+    const repairMessages = [
+      { role: "system", content: BUILD_REPAIR_SYSTEM },
+      { role: "system", content: "BUILD_REPAIR repairOfRunId=" + runId + " branch=" + branch + "\nGitHub build log errors:\n" + excerpt + "\nCurrent project files:\n" + JSON.stringify(files).slice(0, 70000) + "\nInstruction: output only build_app JSON with the complete corrected project. Fix the logged errors, keep the same app and features, declare every imported package, include index.js registering App, and do not repeat a placeholder or fake stub." },
+      { role: "user", content: lastUserText(messages) || ("Fix build " + runId) },
+    ];
+    const repairedResult = await runProviderChain(repairMessages, env, targetProvider);
+    if (repairedResult.response) return null;
+    const repairedAction = parseAgentAction(repairedResult.text);
+    if (!repairedAction || repairedAction.action !== "build_app") return null;
+    repairedAction.repairOfRunId = runId;
+    const repairedOutcome = await startAgentBuild(env, repairedAction, origin, lastUserText(messages));
+    if (repairedOutcome.state !== "started") return null;
+    if (repairKvKey) {
+      try {
+        const kvStore2 = env && env.BUILD_STATE_KV ? env.BUILD_STATE_KV : null;
+        if (kvStore2 && typeof kvStore2.put === "function") await kvStore2.put(repairKvKey, "1", { expirationTtl: 3600 });
+      } catch (e) {}
+    }
+    repairedOutcome.contextBlock = "BUILD_REPAIR_STARTED repairOfRunId=" + runId + " " + repairedOutcome.contextBlock;
+    repairedOutcome.repairedFromRunId = runId;
+    return repairedOutcome;
+  } catch (e) {
+    console.error("build_repair_failed");
+    return null;
+  }
+}
+
+
+async function checkAgentBuild(env, runId, origin) {
+  const cfg = buildConfig(env);
+  const base = { ok: false, state: 'error', reason: '', runId: String(runId || ''), runUrl: '', sourceUrl: '', sourceTitle: '', label: 'التحقق من البناء ' + runId };
+  if (!cfg.configured) {
+    return Object.assign({}, base, { reason: 'build_not_configured', contextBlock: buildUnavailableBlock('build_not_configured') });
+  }
+  if (!/^\d{5,20}$/.test(String(runId))) {
+    return Object.assign({}, base, {
+      reason: 'bad_run_id',
+      contextBlock: 'BUILD_STATUS_ERROR reason=bad_run_id. Instruction: say in the user language that you could not read a valid build run number from the message, and ask them to write the follow-up-build words plus the exact run number.',
+    });
+  }
+  try {
+    let run = null;
+    let lastStatus = 0;
+    const deadline = Date.now() + MAX_BUILD_POLL_MS;
+    while (true) {
+      const res = await githubApi(env, 'GET', '/repos/' + cfg.repo + '/actions/runs/' + runId);
+      lastStatus = res.status;
+      if (res.status === 200 && res.data) run = res.data;
+      if (run && run.status === 'completed') break;
+      if (Date.now() >= deadline) break;
+      await sleepMs(6000);
+    }
+    if (!run) {
+      return Object.assign({}, base, {
+        reason: 'github_run_failed_' + lastStatus,
+        contextBlock: 'BUILD_STATUS_ERROR reason=github_run_failed_' + lastStatus + ' runId=' + runId + '. Instruction: say in the user language that the build state could not be confirmed right now and to try the same follow-up message again later. Do not invent a state.',
+      });
+    }
+    const runUrl = run.html_url || 'https://github.com/' + cfg.repo + '/actions/runs/' + runId;
+    if (run.status !== 'completed') {
+      return Object.assign({}, base, {
+        ok: true, state: 'running', runUrl, sourceUrl: runUrl, sourceTitle: 'متابعة البناء في GitHub',
+        contextBlock:
+          'BUILD_RUNNING runId=' + runId + ' runUrl=' + runUrl +
+          '\nInstruction: finish now in the user language. Say the build is still running and the APK is not ready yet, and the download link will be delivered here automatically when it completes.',
+      });
+    }
+    if (run.conclusion === 'success') {
+      const artifactsRes = await githubApi(env, 'GET', '/repos/' + cfg.repo + '/actions/runs/' + runId + '/artifacts?per_page=20');
+      const artifactsList = artifactsRes.data && Array.isArray(artifactsRes.data.artifacts) ? artifactsRes.data.artifacts : [];
+      const readyArtifact = artifactsList.find((item) => item && item.name === BUILD_ARTIFACT_NAME && !item.expired && item.size_in_bytes !== 0) || null;
+      if (!readyArtifact) {
+        return Object.assign({}, base, {

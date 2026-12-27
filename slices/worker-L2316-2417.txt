@@ -1,0 +1,102 @@
+      // Intercept a voluntary search action on a build turn once and require
+      // the complete deliverable in this same step instead.
+      if (!isLastStep && action && action.action === 'search' && isBuildTaskTurn(lastUserText(messages))) {
+        const buildCorrection = await runProviderChain(
+          [...agentMessages, { role: 'system', content: AGENT_BUILD_DELIVERY }],
+          env,
+          targetProvider
+        );
+        if (!buildCorrection.response) {
+          const correctedAction = parseAgentAction(buildCorrection.text);
+          if (!correctedAction || correctedAction.action === 'final') {
+            const correctedText = correctedAction ? correctedAction.answer : buildCorrection.text;
+            if (correctedText && String(correctedText).trim() && !isRefusalStyleFinal(correctedText) && !isReferralStyleFinal(correctedText)) {
+              console.error('agent_build_search_blocked provider=' + buildCorrection.provider);
+              result = { provider: buildCorrection.provider, text: correctedText };
+              action = { action: 'final', answer: correctedText };
+            }
+          } else if (correctedAction && (correctedAction.action === 'build_app' || correctedAction.action === 'build_status')) {
+            console.error('agent_build_tool_from_correction provider=' + buildCorrection.provider);
+            result = { provider: buildCorrection.provider, text: buildCorrection.text };
+            action = correctedAction;
+          }
+        }
+        if (action && action.action === 'search') {
+          return jsonResponse(
+            {
+              provider: result.provider,
+              final: false,
+              action: 'search',
+              queries: action.queries,
+              stepResults: [],
+              contextBlock: 'Search skipped for this build request. Deliver the complete requested code, files, and commands now in plain text. Do not search, and do not refer to a previous answer.',
+              sources: publicSources(state.sources),
+              agent: { searches: state.searches, steps: state.steps + 1 },
+            },
+            200
+          );
+        }
+      }
+      if (!isLastStep && action && (action.action === 'build_app' || action.action === 'build_status')) {
+        const origin = requestUrl ? requestUrl.origin : '';
+        const priorBuild = parsePriorBuildContext(state.context);
+        if (priorBuild) {
+          const priorOutcome = Object.assign({}, priorBuild, {
+            sourceUrl: priorBuild.downloadUrl || priorBuild.runUrl,
+            sourceTitle: priorBuild.downloadUrl ? 'تحميل APK' : 'متابعة البناء في GitHub',
+            label: action.appName || 'بناء تطبيق أندرويد',
+          });
+          const priorAnswer = priorBuild.state === 'unavailable'
+            ? (action.action === 'build_app'
+              ? buildFilesFinalText(action)
+              : 'أداة البناء التلقائي غير مهيأة على الخادم حاليًا. لبناء التطبيق يدويًا استخدم JDK 17 وAndroid SDK وGradle wrapper ثم نفذ ./gradlew assembleDebug للنسخة التجريبية أو ./gradlew assembleRelease للنسخة النهائية.')
+            : buildOutcomeFinalText(priorOutcome, action, lastUserText(messages));
+          if (priorAnswer) {
+            const mergedPrior = [...state.sources];
+            if (priorOutcome.sourceUrl && !mergedPrior.some((source) => source.url === priorOutcome.sourceUrl) && mergedPrior.length  < MAX_AGENT_SOURCES) {
+              mergedPrior.push({ title: priorOutcome.sourceTitle, url: priorOutcome.sourceUrl });
+            }
+            const priorBody = successBody(result.provider, priorAnswer, mergedPrior, { searches: state.searches, steps: state.steps + 1 });
+            priorBody.final = true;
+            priorBody.action = action.action;
+            priorBody.runId = priorBuild.runId || '';
+            priorBody.stepResults = [{ kind: 'build', query: action.appName || priorOutcome.label, url: priorOutcome.sourceUrl || '', count: priorBuild.runId ? 1 : 0 }];
+            return jsonResponse(priorBody, 200);
+          }
+        }
+        let outcome = action.action === 'build_app'
+          ? await startAgentBuild(env, action, origin, lastUserText(messages))
+          : await checkAgentBuild(env, action.runId, origin);
+        if (outcome.state === 'failed' && action.action === 'build_status' && payload.buildRepair === true && !isLastStep && !outcome.alreadyRepair) {
+          const repairedOutcome = await attemptBuildRepair(env, outcome, action, origin, messages, targetProvider);
+          if (repairedOutcome && repairedOutcome.state === 'started') outcome = repairedOutcome;
+        }
+        if (outcome.state === 'rejected' && outcome.reason === 'incomplete_app' && action.action === 'build_app' && !isLastStep) {
+          const priorRejCount = (String(state.context || '').match(/BUILD_REJECTED\b/g) || []).length;
+          const dubbingWordsRe2 = /(دبلج|تعليق صوتي|voice\s*-?\s*over|dubbing|dubber|\bdub\b)/i;
+          const dubbingIntent = dubbingWordsRe2.test(String(lastUserText(messages) || '') + ' ' + String(action.appName || '')) || (outcome.issues || []).some((issue) => String(issue).startsWith('dubbing_'));
+          if (priorRejCount >= 2 && dubbingIntent) {
+            const templateAction = dubberTemplateAction(action.appName);
+            const templateOutcome = await startAgentBuild(env, templateAction, origin, lastUserText(messages));
+            if (templateOutcome.state === 'started') { outcome = templateOutcome; action = templateAction; }
+          }
+        }
+        const mergedBuildSources = [...state.sources];
+        if (outcome.sourceUrl && !mergedBuildSources.some((source) => source.url === outcome.sourceUrl) && mergedBuildSources.length < MAX_AGENT_SOURCES) {
+          mergedBuildSources.push({ title: outcome.sourceTitle || 'نتيجة البناء', url: outcome.sourceUrl });
+        }
+        const buildFinalAnswer = buildOutcomeFinalText(outcome, action, lastUserText(messages));
+        if (outcome.state === 'rejected') {
+          const priorRejections = (String(state.context || '').match(/BUILD_REJECTED\b/g) || []).length;
+          if (priorRejections >= 2) {
+            const rejectedIsFake = outcome.reason === 'fake_success_stub';
+            const rejectedIsIncomplete = outcome.reason === "incomplete_app";
+          const rejectedText = /[\u0600-\u06FF]/.test(String(lastUserText(messages) || "") + " " + (action.appName || ""))
+            ? (rejectedIsIncomplete
+              ? "رفضت أداة البناء هذا المشروع في كل محاولاته لأنه غير مكتمل أو يدّعي وظائف غير موجودة في الكود، لذلك لم يبدأ أي بناء ولم يُنتج أي APK. اطلب منه بناء تطبيق يعمل كاملًا داخل الهاتف مع تنفيذ فعلي لكل زر وميزة مطلوبة."
+              : rejectedIsFake
+                ? "رفضت أداة البناء هذا المشروع في كل محاولاته لأنه يدّعي معالجة وهمية: يختار الفيديو ثم يعرض نجاحًا دون أي دبلجة أو تشغيل أو تسجيل حقيقي، لذلك لم يبدأ أي بناء ولم يُنتج أي APK. اطلب من الوكيل بناء تطبيق يعمل كاملًا داخل الهاتف: مشغل فيديو حقيقي مع تسجيل مقاطع صوتية ونطق نصي متزامن."
+                : "رفضت أداة البناء هذا المشروع في كل محاولاته لأنه يستخدم عنوان خادم وهميًا، لذلك لم يبدأ أي بناء ولم يُنتج أي APK. الكود الذي ولّده الوكيل فيه رفع إلى عنوان غير موجود، وهذا سبب ظهور «Upload failed» في التطبيق السابق. اطلب من الوكيل بناء تطبيق يعمل كاملًا داخل الهاتف بدون أي خادم وهمي.")
+            : (rejectedIsIncomplete
+              ? "The build tool rejected this project on every attempt because it is incomplete or claims features that are not implemented in the code, so no build was started and no APK was produced. Ask for a complete on-device app where every button and requested feature is really implemented."
+              : rejectedIsFake

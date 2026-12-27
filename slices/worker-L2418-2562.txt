@@ -1,0 +1,145 @@
+                ? "The build tool rejected this project on every attempt because it claims fake processing: it picks a video and then shows success without any real dubbing, playback, or recording, so no build was started and no APK was produced. Ask for a complete on-device app with a real video player, recorded voice clips, and spoken lines in sync."
+                : "The build tool rejected this project on every attempt because its code uses a placeholder server address, so no build was started and no APK was produced. Ask for a complete on-device app with no invented server endpoint.");
+            const rejectedBody = successBody(result.provider, rejectedText, mergedBuildSources, { searches: state.searches, steps: state.steps + 1 });
+            rejectedBody.final = true;
+            rejectedBody.action = action.action;
+            rejectedBody.appName = action.appName || '';
+            rejectedBody.runId = '';
+            rejectedBody.stepResults = [{ kind: 'build', query: action.appName || outcome.label || 'بناء تطبيق أندرويد', url: '', count: 0 }];
+            return jsonResponse(rejectedBody, 200);
+          }
+        }
+        if (buildFinalAnswer) {
+          const finalBody = successBody(result.provider, buildFinalAnswer, mergedBuildSources, { searches: state.searches, steps: state.steps + 1 });
+          finalBody.final = true;
+          finalBody.action = action.action;
+          finalBody.appName = action.appName || '';
+          finalBody.runId = outcome.runId || action.runId || '';
+          finalBody.stepResults = [{ kind: 'build', query: action.appName || outcome.label || 'بناء تطبيق أندرويد', url: outcome.sourceUrl || '', count: outcome.runId ? 1 : 0 }];
+          return jsonResponse(finalBody, 200);
+        }
+        return jsonResponse(
+          {
+            provider: result.provider,
+            final: false,
+            action: action.action,
+            appName: action.appName || '',
+            runId: outcome.runId || action.runId || '',
+            stepResults: [
+              {
+                kind: 'build',
+                query: action.appName || outcome.label || 'بناء تطبيق أندرويد',
+                url: outcome.sourceUrl || '',
+                count: outcome.runId ? 1 : 0,
+              },
+            ],
+            contextBlock: outcome.contextBlock.slice(0, MAX_SOURCES_CHARS),
+            sources: publicSources(mergedBuildSources),
+            agent: { searches: state.searches, steps: state.steps + 1 },
+          },
+          200
+        );
+      }
+      const nextSteps = state.steps + 1;
+      if (isLastStep) {
+        const answer =
+          action && action.action === 'final'
+            ? action.answer
+            : action && (action.action === 'search' || action.action === 'read' || action.action === 'build_app' || action.action === 'build_status')
+              ? AGENT_BUDGET_MSG
+              : result.text;
+        const body = successBody(result.provider, answer, state.sources, { searches: state.searches, steps: nextSteps });
+        body.final = true;
+        return jsonResponse(body, 200);
+      }
+      if ((!action || action.action === 'final') && shouldForceAgentSearch(messages, state)) {
+        // The model tried to finish before any search was executed. Do not accept
+        // that final: the worker itself executes one real search on the last user
+        // message in this same step and returns the sources for the next step.
+        // This guarantees at least one executed search for factual/task turns,
+        // while trivial greetings above are exempt and may finish directly.
+        action = {
+          action: 'search',
+          queries: [lastUserText(messages).trim().slice(0, MAX_QUERY_CHARS)],
+        };
+      }
+      if (!action || action.action === 'final') {
+        const answer = action ? action.answer : result.text;
+        const body = successBody(result.provider, answer, state.sources, { searches: state.searches, steps: nextSteps });
+        body.final = true;
+        return jsonResponse(body, 200);
+      }
+      const merged = [...state.sources];
+      const seenUrls = new Set(merged.map((s) => s.url));
+      if (action.action === 'read') {
+        const page = await fetchPageText(action.url, searchTimeoutMs);
+        let contextBlock;
+        if (page.ok) {
+          if (!seenUrls.has(page.url) && merged.length < MAX_AGENT_SOURCES) {
+            seenUrls.add(page.url);
+            merged.push({ title: page.url, url: page.url });
+          }
+          contextBlock = ('Page content from ' + page.url + ':\n' + page.text).slice(0, MAX_SOURCES_CHARS);
+        } else {
+          contextBlock = 'Could not read ' + action.url + ' (' + page.reason + '). Do not invent its contents.';
+        }
+        return jsonResponse(
+          {
+            provider: result.provider,
+            final: false,
+            action: 'read',
+            stepResults: [{ kind: 'read', url: page.url || action.url, count: page.ok ? page.text.length : 0 }],
+            contextBlock,
+            sources: publicSources(merged),
+            agent: { searches: state.searches, steps: nextSteps },
+          },
+          200
+        );
+      }
+      const stepResults = [];
+      let contextBlock = '';
+      for (const query of action.queries) {
+        const found = await collectSources(query, searchTimeoutMs);
+        stepResults.push({ kind: 'search', query, count: found.length });
+        contextBlock += buildAgentSourcesBlock(query, found) + '\n\n';
+        for (const source of found) {
+          if (!seenUrls.has(source.url) && merged.length < MAX_AGENT_SOURCES) {
+            seenUrls.add(source.url);
+            merged.push({ title: source.title, url: source.url });
+          }
+        }
+      }
+      return jsonResponse(
+        {
+          provider: result.provider,
+          final: false,
+          action: 'search',
+          queries: action.queries,
+          stepResults,
+          contextBlock: contextBlock.slice(0, MAX_SOURCES_CHARS),
+          sources: publicSources(merged),
+          agent: { searches: state.searches + 1, steps: nextSteps },
+        },
+        200
+      );
+    }
+
+    const deep = payload.deep === true;
+    let sources = [];
+    let effectiveMessages = messages;
+    if (deep) {
+      const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+      const query = lastUser ? lastUser.content.slice(0, MAX_QUERY_CHARS) : '';
+      if (query) {
+        sources = await collectSources(query, parseSearchTimeoutMs(env));
+      }
+      if (sources.length > 0) {
+        effectiveMessages = [buildDeepSystemMessage(sources), ...messages];
+      }
+    }
+
+    const result = await runProviderChain(effectiveMessages, env, targetProvider);
+    if (result.response) return result.response;
+    return jsonResponse(successBody(result.provider, result.text, sources, null), 200);
+  },
+};

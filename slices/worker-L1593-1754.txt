@@ -1,0 +1,162 @@
+async function fetchSignedZipEntries(signedUrl, total) {
+  const tailStart = Math.max(0, total - ZIP_TAIL_BYTES);
+  const tail = await fetchExactRange(signedUrl, tailStart, total - 1);
+  if (!tail) return null;
+  if (tail.fullResponse) return { fullResponse: tail.fullResponse };
+  const parsed = parseZipEocd(tail.buffer, tailStart);
+  if (!parsed) return null;
+  if (parsed.cdOffset >= tailStart) {
+    const entries = parseCentralEntries(tail.buffer, parsed.cdOffset - tailStart, parsed.count);
+    return entries ? { entries: entries } : null;
+  }
+  if (!(parsed.cdSize > 0 && parsed.cdSize <= 1048576)) return null;
+  const cd = await fetchExactRange(signedUrl, parsed.cdOffset, parsed.cdOffset + parsed.cdSize - 1);
+  if (!cd) return null;
+  if (cd.fullResponse) return { fullResponse: cd.fullResponse };
+  const entries = parseCentralEntries(cd.buffer, 0, parsed.count);
+  return entries ? { entries: entries } : null;
+}
+
+async function zipGateHasApkEntry(cfg, artifact) {
+  const total = Number(artifact && artifact.size_in_bytes) > 0 ? Number(artifact.size_in_bytes) : 0;
+  const first = await fetchArtifactZipFirstResponse(cfg, artifact.id);
+  if (!first) return false;
+  if (responseIsRedirect(first)) {
+    const signedUrl = first.headers.get('location');
+    await cancelResponseBody(first);
+    if (!signedUrl) return false;
+    if (!(total > 0)) {
+      let res = null;
+      try { res = await fetch(signedUrl); } catch (e) { return false; }
+      if (!res || !res.ok) { if (res) await cancelResponseBody(res); return false; }
+      return zipGateParseFullResponse(res, total);
+    }
+    const fetched = await fetchSignedZipEntries(signedUrl, total);
+    if (!fetched) return false;
+    if (fetched.fullResponse) return zipGateParseFullResponse(fetched.fullResponse, total);
+    return fetched.entries.some((entry) => {
+      const n = entry.name.toLowerCase();
+      return (n === 'app-release.apk' || n.endsWith('/app-release.apk')) && entry.uncompSize > 0;
+    });
+  }
+  if (first.ok) return zipGateParseFullResponse(first, total);
+  if (first.status === 0) {
+    const fb = await fetchArtifactZipFollowResponse(cfg, artifact.id);
+    if (fb && fb.ok) return zipGateParseFullResponse(fb, total);
+    if (fb) await cancelResponseBody(fb);
+    return false;
+  }
+  await cancelResponseBody(first);
+  return false;
+}
+
+async function extractApkEntryViaRange(signedUrl, entry) {
+  if (!(entry.localOffset >= 0) || !(entry.compSize > 0) || (entry.method !== 0 && entry.method !== 8)) return null;
+  const head = await fetchExactRange(signedUrl, entry.localOffset, entry.localOffset + 29);
+  if (!head) return null;
+  if (head.fullResponse) return { fullResponse: head.fullResponse };
+  try {
+    const headView = new DataView(head.buffer);
+    if (headView.getUint32(0, true) !== 0x04034b50) return null;
+    const dataStart = entry.localOffset + 30 + headView.getUint16(26, true) + headView.getUint16(28, true);
+    const data = await fetchExactRange(signedUrl, dataStart, dataStart + entry.compSize - 1);
+    if (!data) return null;
+    if (data.fullResponse) return { fullResponse: data.fullResponse };
+    if (entry.method === 0) return { apk: new Uint8Array(data.buffer) };
+    const stream = new Blob([data.buffer]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const inflated = await new Response(stream).arrayBuffer();
+    return { apk: new Uint8Array(inflated) };
+  } catch (e) { return null; }
+}
+
+function zipHasApkEntry(buffer) {
+  try {
+    const bytes = new Uint8Array(buffer);
+    const view = new DataView(buffer);
+    let eocd = -1;
+    const minPos = Math.max(0, bytes.length - 66000);
+    for (let pos = bytes.length - 22; pos >= minPos; pos -= 1) {
+      if (view.getUint32(pos, true) === 0x06054b50) { eocd = pos; break; }
+    }
+    if (eocd === -1) return false;
+    const count = view.getUint16(eocd + 10, true);
+    let offset = view.getUint32(eocd + 16, true);
+    for (let index = 0; index !== count; index += 1) {
+      if (offset + 46 > bytes.length) break;
+      if (view.getUint32(offset, true) !== 0x02014b50) break;
+      const uncompSize = view.getUint32(offset + 24, true);
+      const nameLen = view.getUint16(offset + 28, true);
+      const extraLen = view.getUint16(offset + 30, true);
+      const commentLen = view.getUint16(offset + 32, true);
+      const rawName = new TextDecoder().decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
+      const name = rawName.toLowerCase();
+      if ((name === 'app-release.apk' || name.endsWith('/app-release.apk')) && uncompSize > 0) return true;
+      offset += 46 + nameLen + extraLen + commentLen;
+    }
+    return false;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function extractApkFromZip(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let eocd = -1;
+  const minPos = Math.max(0, bytes.length - 66000);
+  for (let pos = bytes.length - 22; pos >= minPos; pos -= 1) {
+    if (view.getUint32(pos, true) === 0x06054b50) { eocd = pos; break; }
+  }
+  if (eocd < 0) return null;
+  const count = view.getUint16(eocd + 10, true);
+  let offset = view.getUint32(eocd + 16, true);
+  let best = null;
+  for (let index = 0; index < count; index += 1) {
+    if (offset + 46 > bytes.length || view.getUint32(offset, true) === 0) break;
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    const method = view.getUint16(offset + 10, true);
+    const compSize = view.getUint32(offset + 20, true);
+    const uncompSize = view.getUint32(offset + 24, true);
+    const nameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = new TextDecoder().decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
+    if (name.toLowerCase().endsWith('.apk') && compSize !== 0xffffffff && localOffset !== 0xffffffff) {
+      const candidate = { name, method, compSize, uncompSize, localOffset };
+      if (!best || candidate.uncompSize > best.uncompSize) best = candidate;
+    }
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  if (!best) return null;
+  if (best.localOffset + 30 > bytes.length || view.getUint32(best.localOffset, true) !== 0x04034b50) return null;
+  const localNameLen = view.getUint16(best.localOffset + 26, true);
+  const localExtraLen = view.getUint16(best.localOffset + 28, true);
+  const dataStart = best.localOffset + 30 + localNameLen + localExtraLen;
+  const compressed = bytes.subarray(dataStart, dataStart + best.compSize);
+  if (compressed.length !== best.compSize) return null;
+  if (best.method === 0) return compressed.slice();
+  if (best.method === 8 && typeof DecompressionStream !== 'undefined') {
+    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const inflated = await new Response(stream).arrayBuffer();
+    return new Uint8Array(inflated);
+  }
+  return null;
+}
+
+async function handleBuildDownload(requestUrl, env) {
+  const cfg = buildConfig(env);
+  const runId = requestUrl.searchParams.get('run') || '';
+  const expRaw = requestUrl.searchParams.get('exp') || '';
+  const sig = (requestUrl.searchParams.get('sig') || '').toLowerCase();
+  const exp = Number(expRaw);
+  const secret = env && (env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) ? String(env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) : '';
+  if (!/^\d{5,20}$/.test(runId) || !/^\d+$/.test(expRaw) || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000) || !secret) {
+    return jsonResponse({ error: 'Link expired or invalid' }, 403);
+  }
+  const expected = await hmacSha256Hex(secret, runId + '.' + expRaw);
+  if (!sig || sig.length !== expected.length || sig !== expected) {
+    return jsonResponse({ error: 'Link expired or invalid' }, 403);
+  }
+  if (!cfg.configured) return jsonResponse({ error: 'Service unavailable' }, 503);
+  try {

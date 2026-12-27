@@ -1,0 +1,172 @@
+    providers.push({
+      name: 'openrouter-nemotron-3-nano-omni-30b',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_NANO, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-gemma-4-26b',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_GEMMA_26B, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-gemma-4-31b',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_GEMMA_31B, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+  } else {
+    console.error('provider_skipped name=openrouter reason=missing_key');
+    console.error('provider_skipped name=openrouter-glm-5.3 reason=missing_key');
+    console.error('provider_skipped name=openrouter-intellect-4 reason=missing_key');
+    console.error('provider_skipped name=openrouter-flint-v1-1 reason=missing_key');
+    console.error('provider_skipped name=openrouter-toolcall reason=missing_key');
+    console.error('provider_skipped name=openrouter-lfm-3-1-7b reason=missing_key');
+    console.error('provider_skipped name=openrouter-particle-1 reason=missing_key');
+    console.error('provider_skipped name=openrouter-nemotron-3-5-super-vl reason=missing_key');
+    console.error('provider_skipped name=openrouter-nemotron-3-5-lightning reason=missing_key');
+    console.error('provider_skipped name=openrouter-nemotron-3-ultra-550b reason=missing_key');
+    console.error('provider_skipped name=openrouter-nemotron-3-nano-omni-30b reason=missing_key');
+    console.error('provider_skipped name=openrouter-gemma-4-26b reason=missing_key');
+    console.error('provider_skipped name=openrouter-gemma-4-31b reason=missing_key');
+  }
+
+  const target = normalizeTargetProvider(targetProvider) || normalizeTargetProvider(env && env.TARGET_PROVIDER);
+  if (target) {
+    const idx = providers.findIndex((p) => p.name === target);
+    if (idx > 0) {
+      const [first] = providers.splice(idx, 1);
+      providers.unshift(first);
+    } else if (idx === -1) {
+      console.error('provider_target_skipped name=' + target + ' reason=not_configured');
+    }
+  }
+
+  if (providers.length === 0) {
+    console.error('config_error reason=no_providers_configured');
+    return { response: jsonResponse({ error: 'Service unavailable' }, 503) };
+  }
+
+  const timeoutMs = parseTimeoutMs(env);
+
+  for (const provider of providers) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await provider.call(controller.signal);
+      if (res.ok) {
+        const data = await res.json();
+        const text = provider.extract(data);
+        return { provider: provider.name, text };
+      }
+      console.error('provider_error name=' + provider.name + ' status=' + res.status);
+      await cancelBody(res);
+      if (!FAILOVER_STATUSES.has(res.status)) {
+        return { response: jsonResponse({ error: 'Upstream provider error' }, res.status) };
+      }
+    } catch (error) {
+      const reason = error && error.name === 'AbortError' ? 'timeout' : 'network_or_malformed';
+      console.error('provider_failed name=' + provider.name + ' reason=' + reason);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return { response: jsonResponse({ error: 'All providers unavailable or rate limited' }, 503) };
+}
+
+export default {
+  async fetch(request, env = {}) {
+    let requestUrl = null;
+    try { requestUrl = new URL(request.url); } catch (e) { requestUrl = null; }
+    if (requestUrl && requestUrl.pathname === '/build-download') {
+      return handleBuildDownload(requestUrl, env || {});
+    }
+    if (request.method !== 'POST') {
+      return jsonResponse({ error: 'Method Not Allowed' }, 405);
+    }
+
+    const token = env && env.CLIENT_TOKEN;
+    if (!token) {
+      console.error('config_error reason=missing_client_token');
+      return jsonResponse({ error: 'Service unavailable' }, 503);
+    }
+    if (!authorized(request, token)) {
+      return jsonResponse({ error: 'Unauthorized Access' }, 401);
+    }
+
+    let payload;
+    try {
+      payload = await request.json();
+    } catch (e) {
+      return jsonResponse({ error: 'Invalid JSON payload' }, 400);
+    }
+
+    const messages = validateMessages(payload);
+    if (!messages) {
+      return jsonResponse({ error: 'Missing or invalid messages array' }, 400);
+    }
+    const targetProvider = normalizeTargetProvider(payload.targetProvider);
+
+    // Agent mode: one stateless step per request. The client drives the loop,
+    // sends back accumulated sources/context, and shows each executed step live.
+    // The model either finishes (final/plain text) or asks the server to actually
+    // search the web or read one page; the server executes it and returns the
+    // result in the same step. Budgets: max 3 searches, max 4 model steps.
+    if (payload.agentStep === true) {
+      const state = normalizeAgentState(payload.agentState);
+      const searchTimeoutMs = parseSearchTimeoutMs(env);
+      const isLastStep = state.steps >= MAX_AGENT_STEPS - 1 || state.searches >= MAX_AGENT_SEARCHES;
+      const agentMessages = [{ role: 'system', content: AGENT_SYSTEM }, ...messages];
+      if (state.context) {
+        agentMessages.push({ role: 'system', content: state.context });
+      }
+      if (isLastStep) {
+        agentMessages.push({ role: 'system', content: AGENT_LAST_STEP });
+      }
+      const buildFollowUpRunId = matchBuildFollowUp(lastUserText(messages));
+      const buildWhereRunId = buildFollowUpRunId ? '' : matchBuildStatusRunId(messages, lastUserText(messages));
+      let result;
+      let action;
+      if (buildFollowUpRunId || buildWhereRunId) {
+        result = { provider: 'github-actions', text: '' };
+        action = { action: 'build_status', runId: buildFollowUpRunId || buildWhereRunId };
+      } else {
+        result = await runProviderChain(agentMessages, env, targetProvider);
+        if (result.response) return result.response;
+        action = parseAgentAction(result.text);
+      }
+      const finalCandidate = !action
+        ? result.text
+        : action.action === 'final'
+          ? action.answer
+          : null;
+      if (finalCandidate && (isRefusalStyleFinal(finalCandidate) || isReferralStyleFinal(finalCandidate))) {
+        const correction = await runProviderChain(
+          [...agentMessages, { role: 'system', content: AGENT_CORRECTION }],
+          env,
+          targetProvider
+        );
+        if (!correction.response) {
+          const correctedAction = parseAgentAction(correction.text);
+          if (
+            !isLastStep &&
+            correctedAction &&
+            (correctedAction.action === 'search' || correctedAction.action === 'read' || correctedAction.action === 'build_app' || correctedAction.action === 'build_status')
+          ) {
+            result = correction;
+            action = correctedAction;
+          } else if (!correctedAction || correctedAction.action === 'final') {
+            const correctedText = correctedAction ? correctedAction.answer : correction.text;
+            if (correctedText && String(correctedText).trim() && !isRefusalStyleFinal(correctedText)) {
+              console.error('agent_corrected_refusal provider=' + correction.provider);
+              result = { provider: correction.provider, text: correctedText };
+              action = { action: 'final', answer: correctedText };
+            }
+          }
+        }
+      }
+      // Build requests must not spend a step searching the web for the task
+      // sentence itself: that returns unrelated pages (for example biography
+      // articles for a literal build request) and delays the deliverable.

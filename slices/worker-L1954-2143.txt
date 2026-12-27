@@ -1,0 +1,190 @@
+async function runProviderChain(messages, env, targetProvider) {
+  const providers = [];
+  if (env.GEMINI_API_KEY) {
+    providers.push({
+      name: 'gemini',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal),
+      extract: extractGeminiText,
+    });
+    providers.push({
+      name: 'gemini-3.1-flash-lite',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal, GEMINI_MODEL_2),
+      extract: extractGeminiText,
+    });
+    providers.push({
+      name: 'gemini-2.5-flash-lite',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal, GEMINI_MODEL_25_LITE),
+      extract: extractGeminiText,
+    });
+    providers.push({
+      name: 'gemini-3.8-flash',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal, GEMINI_MODEL_38),
+      extract: extractGeminiText,
+    });
+    providers.push({
+      name: 'gemini-3.6-flash',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal, GEMINI_MODEL_36),
+      extract: extractGeminiText,
+    });
+    providers.push({
+      name: 'gemini-3.5-flash',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal, GEMINI_MODEL_35),
+      extract: extractGeminiText,
+    });
+    providers.push({
+      name: 'gemini-3-flash-preview',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal, GEMINI_MODEL_3_PREVIEW),
+      extract: extractGeminiText,
+    });
+    providers.push({
+      name: 'gemini-helium',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal, GEMINI_MODEL_HELIUM),
+      extract: extractGeminiText,
+    });
+    providers.push({
+      name: 'gemini-4-hydrogen',
+      call: (signal) => callGemini(messages, env.GEMINI_API_KEY, signal, GEMINI_MODEL_4_HYDROGEN),
+      extract: extractGeminiText,
+    });
+  } else {
+    console.error('provider_skipped name=gemini reason=missing_key');
+    console.error('provider_skipped name=gemini-3.1-flash-lite reason=missing_key');
+    console.error('provider_skipped name=gemini-2.5-flash-lite reason=missing_key');
+    console.error('provider_skipped name=gemini-3.8-flash reason=missing_key');
+    console.error('provider_skipped name=gemini-3.6-flash reason=missing_key');
+    console.error('provider_skipped name=gemini-3.5-flash reason=missing_key');
+    console.error('provider_skipped name=gemini-3-flash-preview reason=missing_key');
+    console.error('provider_skipped name=gemini-helium reason=missing_key');
+    console.error('provider_skipped name=gemini-4-hydrogen reason=missing_key');
+  }
+  if (env.GROQ_API_KEY) {
+    providers.push({
+      name: 'groq',
+      call: (signal) =>
+        callOpenAiStyle('https://api.groq.com/openai/v1/chat/completions', GROQ_MODEL, messages, env.GROQ_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'groq-gpt-oss-20b',
+      call: (signal) =>
+        callOpenAiStyle('https://api.groq.com/openai/v1/chat/completions', GROQ_MODEL_20B, messages, env.GROQ_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'groq-qwen3.8-27b',
+      call: (signal) =>
+        callOpenAiStyle('https://api.groq.com/openai/v1/chat/completions', GROQ_MODEL_QWEN, messages, env.GROQ_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'groq-gpt-oss-safeguard-20b',
+      call: (signal) =>
+        callOpenAiStyle('https://api.groq.com/openai/v1/chat/completions', GROQ_MODEL_SAFEGUARD, messages, env.GROQ_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+  } else {
+    console.error('provider_skipped name=groq reason=missing_key');
+    console.error('provider_skipped name=groq-gpt-oss-20b reason=missing_key');
+    console.error('provider_skipped name=groq-qwen3.8-27b reason=missing_key');
+    console.error('provider_skipped name=groq-gpt-oss-safeguard-20b reason=missing_key');
+  }
+  if (env.NVIDIA_API_KEY) {
+    providers.push({
+      name: 'nvidia-llama-3.3-70b',
+      call: (signal) =>
+        callOpenAiStyle('https://integrate.api.nvidia.com/v1/chat/completions', NVIDIA_MODEL, messages, env.NVIDIA_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+  } else {
+    console.error('provider_skipped name=nvidia-llama-3.3-70b reason=missing_key');
+  }
+  if (env.AI && typeof env.AI.run === 'function') {
+    providers.push({
+      name: 'cloudflare-workers-ai',
+      call: async (signal) => {
+        const runPromise = env.AI.run(CLOUDFLARE_AI_MODEL, { messages });
+        let data;
+        if (signal) {
+          data = await Promise.race([
+            runPromise,
+            new Promise((_, reject) => {
+              const abortError = () => {
+                const e = new Error('aborted');
+                e.name = 'AbortError';
+                return e;
+              };
+              if (signal.aborted) reject(abortError());
+              else signal.addEventListener('abort', () => reject(abortError()), { once: true });
+            }),
+          ]);
+        } else {
+          data = await runPromise;
+        }
+        return { ok: true, status: 200, json: async () => data };
+      },
+      extract: extractWorkersAiText,
+    });
+  } else {
+    console.error('provider_skipped name=cloudflare-workers-ai reason=missing_binding');
+  }
+  if (env.OPENROUTER_API_KEY) {
+    providers.push({
+      name: 'openrouter',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-glm-5.3',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_GLM, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-intellect-4',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_INTELLECT, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-flint-v1-1',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_FLINT, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-toolcall',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_TOOLCALL, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-lfm-3-1-7b',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_LFM, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-particle-1',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_PARTICLE, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-nemotron-3-5-super-vl',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_VL, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-nemotron-3-5-lightning',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_LIGHTNING, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-nemotron-3-ultra-550b',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_ULTRA, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });

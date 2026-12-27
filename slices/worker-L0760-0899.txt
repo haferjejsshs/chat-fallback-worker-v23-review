@@ -1,0 +1,140 @@
+    const hasOutput = /set[A-Z][A-Za-z0-9_$]*\s*\(/.test(allCode);
+    if (!hasCompute || !hasOutput) add("calculator_missing_compute");
+  }
+  return { ok: issues.length === 0, issues };
+}
+
+
+function normalizeBuildProject(files) {
+  const list = (files || []).map((file) => ({ path: file.path, content: file.content }));
+  const paths = new Set(list.map((file) => file.path));
+  const pkgFile = list.find((file) => file.path === 'package.json') || null;
+  let pkg = null;
+  if (pkgFile) {
+    try { pkg = JSON.parse(pkgFile.content); } catch (e) { pkg = null; }
+  }
+  const appEntry = ['App.js', 'app.js', 'App.tsx', 'app.tsx'].find((name) => paths.has(name)) || '';
+  let injectedIndex = false;
+  if (!paths.has('index.js') && appEntry) {
+    const importFrom = './' + appEntry.replace(/\.(js|tsx)$/, '');
+    list.push({
+      path: 'index.js',
+      content: "import { registerRootComponent } from 'expo';\nimport App from '" + importFrom + "';\n\nregisterRootComponent(App);\n",
+    });
+    paths.add('index.js');
+    injectedIndex = true;
+  }
+  if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) {
+    const main = typeof pkg.main === 'string' ? pkg.main.replace(/^\.\//, '') : '';
+    const mainExists = main ? paths.has(main) : false;
+    const isExpoEntry = main.indexOf('expo/AppEntry') >= 0;
+    if ((injectedIndex && main !== 'index.js') || (main && !mainExists && !isExpoEntry)) {
+      pkg.main = 'index.js';
+      if (pkgFile) pkgFile.content = JSON.stringify(pkg, null, 2) + '\n';
+    }
+  }
+  const appFile = list.find((file) => file.path === 'app.json') || null;
+  if (appFile) {
+    try {
+      const cfg = JSON.parse(appFile.content);
+      if (cfg && typeof cfg === 'object' && cfg.expo && typeof cfg.expo === 'object') {
+        let changed = false;
+        const rawSlug = typeof cfg.expo.slug === 'string' && cfg.expo.slug ? cfg.expo.slug : (pkg && pkg.name ? String(pkg.name) : 'agent-app');
+        const slug = rawSlug.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'agent-app';
+        if (cfg.expo.slug !== slug) { cfg.expo.slug = slug; changed = true; }
+        if (!cfg.expo.android || typeof cfg.expo.android !== 'object' || Array.isArray(cfg.expo.android)) cfg.expo.android = {};
+        const pkgName = typeof cfg.expo.android.package === 'string' ? cfg.expo.android.package : '';
+        if (!/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(pkgName)) {
+          cfg.expo.android.package = 'com.chatfallback.' + slug.replace(/[^a-z0-9]/g, '');
+          changed = true;
+        }
+        if (!cfg.expo.name && pkg && pkg.name) { cfg.expo.name = String(pkg.name); changed = true; }
+        if (changed) appFile.content = JSON.stringify(cfg, null, 2) + '\n';
+      }
+    } catch (e) {}
+  }
+  return list;
+}
+
+function parsePriorBuildContext(context) {
+  const text = String(context || '');
+  let last = null;
+  let match = null;
+  const re = /BUILD_(STARTED|RUNNING|COMPLETED|FAILED|STATUS_ERROR|UNAVAILABLE)\b/g;
+  while ((match = re.exec(text)) !== null) last = match;
+  if (!last) return null;
+  const tail = text.slice(last.index);
+  const runIdMatch = tail.match(/runId=([0-9]+|unknown)/);
+  const runUrlMatch = tail.match(/runUrl=(\S+)/);
+  const downloadMatch = tail.match(/DOWNLOAD_URL=(\S+)/);
+  return {
+    state: last[1] === 'STATUS_ERROR' ? 'error' : last[1].toLowerCase(),
+    runId: runIdMatch && runIdMatch[1] !== 'unknown' ? runIdMatch[1] : '',
+    runUrl: runUrlMatch ? runUrlMatch[1] : '',
+    downloadUrl: downloadMatch ? downloadMatch[1] : '',
+  };
+}
+
+function buildOutcomeFinalText(outcome, action, userText) {
+  if (!outcome || outcome.state === 'unavailable') return '';
+  const name = (action && action.appName) || outcome.label || 'تطبيقك';
+  const runId = outcome.runId ? String(outcome.runId) : '';
+  const runUrl = outcome.runUrl || outcome.sourceUrl || '';
+  const arabic = /[\u0600-\u06FF]/.test(String(userText || '') + ' ' + name);
+  if (outcome.state === 'started') {
+    if (!arabic) {
+      return 'The automatic Android build for ' + name + ' has started on the build server. The APK is not ready yet.' +
+        (runId
+          ? '\nRun number: ' + runId + '\nI will check the result automatically and deliver the APK download link here as soon as the build completes; you do not need to write a follow-up. The run link is below.'
+          : '\nI will check the result automatically and deliver the download link here as soon as the build completes. The run link is below.');
+    }
+    return 'بدأ بناء تطبيق ' + name + ' على خادم البناء، والـAPK ليس جاهزًا بعد.' +
+      (runId
+        ? '\nرقم التشغيل: ' + runId + '\nسأتحقق من النتيجة تلقائيًا وأسلّمك رابط تحميل الـAPK هنا فور اكتمال البناء، دون أن تحتاج لكتابة متابعة. رابط متابعة التشغيل موجود أيضًا أسفل هذه الرسالة.'
+        : '\nسأتحقق من النتيجة تلقائيًا وأسلّمك رابط التحميل هنا فور اكتمال البناء. رابط متابعة التشغيل موجود أسفل هذه الرسالة.');
+  }
+  if (outcome.state === 'running') {
+    return arabic
+      ? 'بناء الـAPK ما زال جاريًا على خادم البناء ولم يجهز بعد.\nرقم التشغيل: ' + runId + '\nسأواصل التحقق تلقائيًا وأسلّمك رابط التحميل هنا فور اكتماله.'
+      : 'The APK build is still running and is not ready yet.\nRun number: ' + runId + '\nI will keep checking automatically and deliver the download link here as soon as it completes.';
+  }
+  if (outcome.state === 'completed') {
+    if (outcome.downloadUrl) {
+      return arabic
+        ? 'اكتمل بناء الـAPK بنجاح.\nرابط التحميل: ' + outcome.downloadUrl + '\nنفس الرابط موجود أسفل الرسالة كرابط قابل للضغط بعنوان تحميل APK.'
+        : 'The APK build completed successfully.\nDownload link: ' + outcome.downloadUrl;
+    }
+    return arabic
+      ? 'اكتمل بناء الـAPK بنجاح على خادم البناء. لم أتمكن من إنشاء رابط تحميل مباشر هنا، لكن ملف الـAPK موجود في نتيجة التشغيل ضمن artifact باسم app-apk:\n' + runUrl
+      : 'The APK build completed successfully. The APK artifact named app-apk is on the run page:\n' + runUrl;
+  }
+  if (outcome.state === 'artifact_missing') {
+    return arabic
+      ? 'أظهر GitHub أن البناء نجح، لكن لم أجد ملف APK مرفقًا بنتيجة التشغيل، لذلك لا أستطيع إعطاء رابط تحميل ولا أدّعي أن التطبيق جاهز.\nرابط التشغيل: ' + runUrl
+      : 'GitHub reported a successful build, but no APK artifact was found for this run, so I cannot give a download link or claim the APK is ready.\nRun link: ' + runUrl;
+  }
+  if (outcome.state === 'failed') {
+    return arabic
+      ? 'فشل بناء الـAPK على خادم البناء' + (runId ? ' في التشغيل ' + runId : '') + '.\nرابط سجل التشغيل: ' + runUrl + '\nلا أختلق سببًا للفشل، فالتفاصيل الكاملة في السجل.'
+      : 'The APK build failed on the build server' + (runId ? ' (run ' + runId + ')' : '') + '.\nRun log: ' + runUrl;
+  }
+  if (outcome.state === 'error') {
+    return arabic
+      ? 'تعذر عليّ تأكيد حالة البناء الآن' + (runId ? ' للتشغيل ' + runId : '') + '.\nسأفحص نفس التشغيل من جديد عند سؤالك وين التطبيق، ولن أختلق حالة قبل التحقق.'
+      : 'I could not confirm the build state right now' + (runId ? ' for run ' + runId : '') + '.\nAsk where the app is and I will check the same run again; I will not invent a state before checking.';
+  }
+  return '';
+}
+
+function buildFilesFinalText(action) {
+  const sanitized = sanitizeBuildFiles(action && action.files ? action.files : {});
+  const parts = ['أداة البناء التلقائي غير مهيأة أو تعذر بدء البناء من هنا، لذلك هذه ملفات المشروع كاملة لتبنيها على أي جهاز أو خدمة بناء فيها JDK 17 وAndroid SDK وGradle wrapper.'];
+  for (const file of sanitized.files) parts.push(file.path + '\n' + file.content);
+  parts.push('أوامر البناء بعد توليد الغلاف الأصلي: من مجلد المشروع نفذ ./gradlew assembleDebug للنسخة التجريبية، أو ./gradlew assembleRelease للنسخة النهائية.');
+  return parts.join('\n\n');
+}
+
+function isBuildWhereIntent(text) {
+  const v = String(text || '');
+  const whereWord = /(وين|فين|أين|وينه|وينها|وينهه)/.test(v);
+  const appWord = /(تطبيق|APK|ابك|تحميل|رابط|نتيجة|بناء)/i.test(v);
