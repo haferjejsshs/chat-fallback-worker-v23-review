@@ -1,4 +1,5 @@
-        ". No build was started and no GitHub calls were made for this project. Instruction: do not finish and do not explain limitations as the whole answer. Immediately output build_app again with a complete rewritten project that fixes every listed issue: declare every imported package in package.json with an exact version, define every onPress handler used in the UI and make it perform a real operation, render or actually play, read, record, or share any picked file result, never show a success or processing-complete message without a real implemented operation behind it, and invoke the real capability for the requested app type in code (for dubbing, whenever the generated app itself presents as a dubber even if the user request was generic: a Video with source, Audio.Recording whose finished clip URI you capture from stopAndUnloadAsync or getURI and store in state, and either playback of the captured clip with Audio.Sound loadAsync and playAsync or a real FFmpegKit.executeAsync merge of that clip into a created output video file (ffmpeg-kit-react-native 6.0.2, real expo-file-system paths, ReturnCode.isSuccess check, then play and share the created file), plus any Speech.speak with text from user input or state and never a hardcoded literal or a success alert for processing that did not happen; for a video player: a Video with source; for notes: AsyncStorage persistence). An unused import, a comment naming a library, or a return-null screen does not count as implementation.",
+        "BUILD_REJECTED reason=incomplete_app issues=" + quality.issues.join(",") + " rejectedFiles=" + sanitized.rejected.join(", ") +
+        ". No build was started and no GitHub calls were made for this project. Instruction: do not finish and do not explain limitations as the whole answer. Immediately output build_app again with a complete rewritten project that fixes every listed issue: declare every imported package in package.json with an exact version, define every onPress handler used in the UI and make it perform a real operation, render or actually play, read, record, or share any picked file result, never show a success or processing-complete message without a real implemented operation behind it, and invoke the real capability for the requested app type in code (for dubbing, whenever the generated app itself presents as a dubber even if the user request was generic: a Video with source, Audio.Recording whose finished clip URI you capture from stopAndUnloadAsync or getURI and store in state, and either playback of the captured clip with Audio.Sound loadAsync and playAsync or a real FFmpegKit.executeAsync merge of that clip into a created output video file awaited to completion through its completion callback (ffmpeg-kit-react-native 6.0.2, real expo-file-system paths, ReturnCode.isSuccess check on the completed session, then play and share the created file), plus any Speech.speak with text from user input or state and never a hardcoded literal or a success alert for processing that did not happen; for a video player: a Video with source; for notes: AsyncStorage persistence). An unused import, a comment naming a library, or a return-null screen does not count as implementation.",
     };
   }
 
@@ -85,7 +86,7 @@ async function githubText(env, method, path) {
         Authorization: "Bearer " + cfg.token,
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "chat-fallback-worker/23",
+        "User-Agent": "chat-fallback-worker/24",
       },
     });
     const text = await res.text().catch(() => "");
@@ -113,8 +114,3 @@ function extractBuildErrorExcerpt(logText) {
 async function fetchBranchProjectFiles(env, repo, branch) {
   const files = {};
   const treeRes = await githubApi(env, "GET", "/repos/" + repo + "/git/trees/" + encodeURIComponent(branch) + "?recursive=1");
-  const entries = treeRes.data && Array.isArray(treeRes.data.tree) ? treeRes.data.tree : [];
-  const wanted = [];
-  for (const entry of entries) {
-    if (!entry || entry.type !== "blob" || typeof entry.path !== "string") continue;
-    const p = entry.path;

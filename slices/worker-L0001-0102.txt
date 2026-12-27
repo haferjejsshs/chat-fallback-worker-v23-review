@@ -1,4 +1,4 @@
-// Canonical Cloudflare Worker v23: sequential provider fallback (Gemini, then Groq models,
+// Canonical Cloudflare Worker v24: sequential provider fallback (Gemini, then Groq models,
 // then OpenRouter models). v8 adds Groq openai/gpt-oss-20b and qwen/qwen3.8-27b on the
 // existing GROQ_API_KEY and OpenRouter z-ai/glm-5.3:free on the existing OPENROUTER_API_KEY;
 // no new secret is required and existing secrets stay untouched. v9 adds optional model

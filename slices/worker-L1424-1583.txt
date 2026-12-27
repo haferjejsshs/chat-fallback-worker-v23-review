@@ -1,3 +1,7 @@
+      const artifactsList = artifactsRes.data && Array.isArray(artifactsRes.data.artifacts) ? artifactsRes.data.artifacts : [];
+      const readyArtifact = artifactsList.find((item) => item && item.name === BUILD_ARTIFACT_NAME && !item.expired && item.size_in_bytes !== 0) || null;
+      if (!readyArtifact) {
+        return Object.assign({}, base, {
           ok: true, state: 'artifact_missing', runUrl, sourceUrl: runUrl, sourceTitle: 'صفحة نتيجة البناء في GitHub',
           contextBlock:
             'BUILD_ARTIFACT_MISSING runId=' + runId + ' runUrl=' + runUrl +
@@ -66,7 +70,7 @@ async function fetchArtifactZipFirstResponse(cfg, artifactId) {
         Authorization: 'Bearer ' + cfg.token,
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'chat-fallback-worker/23',
+        'User-Agent': 'chat-fallback-worker/24',
       },
       redirect: 'manual',
     });
@@ -80,7 +84,7 @@ async function fetchArtifactZipFollowResponse(cfg, artifactId) {
         Authorization: 'Bearer ' + cfg.token,
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'chat-fallback-worker/23',
+        'User-Agent': 'chat-fallback-worker/24',
       },
     });
   } catch (e) { return null; }
@@ -154,13 +158,3 @@ function parseCentralEntries(buffer, start, count) {
 
 async function fetchExactRange(url, start, end) {
   let res = null;
-  try { res = await fetch(url, { headers: { Range: 'bytes=' + start + '-' + end } }); } catch (e) { return null; }
-  if (res.status === 206) {
-    const buf = await res.arrayBuffer();
-    return buf.byteLength === end - start + 1 ? { buffer: buf } : null;
-  }
-  if (res.status === 200) return { fullResponse: res };
-  await cancelResponseBody(res);
-  return null;
-}
-

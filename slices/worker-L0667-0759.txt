@@ -71,6 +71,7 @@
     if (!hasVideoPlayback) add("dubbing_missing_video_playback");
     if (!recordingRe.test(allCode)) add("dubbing_missing_recording");
     const hasFfmpegExport = /FFmpegKit\.execute/.test(allCode);
+    if (/FFmpegKit\.executeAsync\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*;/.test(allCode)) add("ffmpeg_async_no_completion");
     if (!hasFfmpegExport && !/Speech\.speak\s*\(|createAudioPlayer\s*\(|useAudioPlayer\s*\(|\bloadAsync\s*\(|\bplayAsync\s*\(/.test(allCode)) add("dubbing_missing_speech_or_clip_playback");
     const clipPlaybackRe = /Audio\.Sound|Sound\.createAsync|\bloadAsync\s*\(|\bplayAsync\s*\(|createAudioPlayer\s*\(|useAudioPlayer\s*\(/;
     if (!clipPlaybackRe.test(allCode) && !hasFfmpegExport) add("dubbing_missing_clip_playback");
@@ -90,4 +91,3 @@
   if (/(معرض صور|عارض صور|photo gallery|image viewer|view photos?)/i.test(intentText) && !hasImageRender) add("gallery_missing_image_render");
   if (/(ملاحظات|قائمة مهام|مهام يومية|\bnotes?\b|\btodo\b|to-do)/i.test(intentText) && !/AsyncStorage\.(?:setItem|multiSet)\s*\(|SecureStore\.setItem\s*\(|FileSystem\.writeAsStringAsync\s*\(/.test(allCode)) add("notes_missing_persistence");
   if (/(حاسبة|calculator)/i.test(intentText)) {
-    const hasCompute = /(?:parseFloat|Number|eval|Function)\s*\(/.test(allCode);

@@ -3,7 +3,7 @@ const OPENROUTER_MODEL_GEMMA_31B = 'google/gemma-4-31b-it:free';
 const NVIDIA_MODEL = 'meta/llama-3.3-70b-instruct';
 const CLOUDFLARE_AI_MODEL = '@cf/qwen/qwen3-30b-a3b-fp8';
 
-const FAILOVER_STATUSES = new Set([429, 500, 502, 503, 504]);
+const FAILOVER_STATUSES = new Set([400, 404, 429, 500, 502, 503, 504]);
 const DEFAULT_TIMEOUT_MS = 8000;
 const MAX_MESSAGES = 200;
 const MAX_CONTENT_CHARS = 20000;

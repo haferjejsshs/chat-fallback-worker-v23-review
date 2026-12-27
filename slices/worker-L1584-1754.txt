@@ -1,3 +1,13 @@
+  try { res = await fetch(url, { headers: { Range: 'bytes=' + start + '-' + end } }); } catch (e) { return null; }
+  if (res.status === 206) {
+    const buf = await res.arrayBuffer();
+    return buf.byteLength === end - start + 1 ? { buffer: buf } : null;
+  }
+  if (res.status === 200) return { fullResponse: res };
+  await cancelResponseBody(res);
+  return null;
+}
+
 async function fetchSignedZipEntries(signedUrl, total) {
   const tailStart = Math.max(0, total - ZIP_TAIL_BYTES);
   const tail = await fetchExactRange(signedUrl, tailStart, total - 1);
@@ -144,19 +154,18 @@ async function extractApkFromZip(buffer) {
   return null;
 }
 
+function constantTimeEqual(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  return diff === 0;
+}
+
 async function handleBuildDownload(requestUrl, env) {
   const cfg = buildConfig(env);
   const runId = requestUrl.searchParams.get('run') || '';
   const expRaw = requestUrl.searchParams.get('exp') || '';
   const sig = (requestUrl.searchParams.get('sig') || '').toLowerCase();
   const exp = Number(expRaw);
-  const secret = env && (env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) ? String(env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) : '';
-  if (!/^\d{5,20}$/.test(runId) || !/^\d+$/.test(expRaw) || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000) || !secret) {
-    return jsonResponse({ error: 'Link expired or invalid' }, 403);
-  }
-  const expected = await hmacSha256Hex(secret, runId + '.' + expRaw);
-  if (!sig || sig.length !== expected.length || sig !== expected) {
-    return jsonResponse({ error: 'Link expired or invalid' }, 403);
-  }
-  if (!cfg.configured) return jsonResponse({ error: 'Service unavailable' }, 503);
-  try {

@@ -14,7 +14,7 @@ async function githubApi(env, method, path, body) {
     Authorization: 'Bearer ' + cfg.token,
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
-    'User-Agent': 'chat-fallback-worker/23',
+    'User-Agent': 'chat-fallback-worker/24',
   };
   if (body) headers['Content-Type'] = 'application/json';
   const res = await fetch('https://api.github.com' + path, {

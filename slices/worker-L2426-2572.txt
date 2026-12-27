@@ -1,3 +1,5 @@
+              ? "The build tool rejected this project on every attempt because it is incomplete or claims features that are not implemented in the code, so no build was started and no APK was produced. Ask for a complete on-device app where every button and requested feature is really implemented."
+              : rejectedIsFake
                 ? "The build tool rejected this project on every attempt because it claims fake processing: it picks a video and then shows success without any real dubbing, playback, or recording, so no build was started and no APK was produced. Ask for a complete on-device app with a real video player, recorded voice clips, and spoken lines in sync."
                 : "The build tool rejected this project on every attempt because its code uses a placeholder server address, so no build was started and no APK was produced. Ask for a complete on-device app with no invented server endpoint.");
             const rejectedBody = successBody(result.provider, rejectedText, mergedBuildSources, { searches: state.searches, steps: state.steps + 1 });

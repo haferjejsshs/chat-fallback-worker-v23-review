@@ -1,3 +1,17 @@
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-nemotron-3-5-lightning',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_LIGHTNING, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
+    providers.push({
+      name: 'openrouter-nemotron-3-ultra-550b',
+      call: (signal) =>
+        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_ULTRA, messages, env.OPENROUTER_API_KEY, signal),
+      extract: extractOpenAiText,
+    });
     providers.push({
       name: 'openrouter-nemotron-3-nano-omni-30b',
       call: (signal) =>
@@ -159,14 +173,3 @@ export default {
             action = correctedAction;
           } else if (!correctedAction || correctedAction.action === 'final') {
             const correctedText = correctedAction ? correctedAction.answer : correction.text;
-            if (correctedText && String(correctedText).trim() && !isRefusalStyleFinal(correctedText)) {
-              console.error('agent_corrected_refusal provider=' + correction.provider);
-              result = { provider: correction.provider, text: correctedText };
-              action = { action: 'final', answer: correctedText };
-            }
-          }
-        }
-      }
-      // Build requests must not spend a step searching the web for the task
-      // sentence itself: that returns unrelated pages (for example biography
-      // articles for a literal build request) and delays the deliverable.

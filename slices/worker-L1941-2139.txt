@@ -1,3 +1,26 @@
+  'nvidia-llama-3.3-70b',
+  'cloudflare-workers-ai',
+  'openrouter',
+  'openrouter-glm-5.3',
+  'openrouter-intellect-4',
+  'openrouter-flint-v1-1',
+  'openrouter-toolcall',
+  'openrouter-lfm-3-1-7b',
+  'openrouter-particle-1',
+  'openrouter-nemotron-3-5-super-vl',
+  'openrouter-nemotron-3-5-lightning',
+  'openrouter-nemotron-3-ultra-550b',
+  'openrouter-nemotron-3-nano-omni-30b',
+  'openrouter-gemma-4-26b',
+  'openrouter-gemma-4-31b',
+]);
+
+function normalizeTargetProvider(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return KNOWN_PROVIDERS.has(v) ? v : null;
+}
+
 async function runProviderChain(messages, env, targetProvider) {
   const providers = [];
   if (env.GEMINI_API_KEY) {
@@ -174,17 +197,3 @@ async function runProviderChain(messages, env, targetProvider) {
       name: 'openrouter-nemotron-3-5-super-vl',
       call: (signal) =>
         callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_VL, messages, env.OPENROUTER_API_KEY, signal),
-      extract: extractOpenAiText,
-    });
-    providers.push({
-      name: 'openrouter-nemotron-3-5-lightning',
-      call: (signal) =>
-        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_LIGHTNING, messages, env.OPENROUTER_API_KEY, signal),
-      extract: extractOpenAiText,
-    });
-    providers.push({
-      name: 'openrouter-nemotron-3-ultra-550b',
-      call: (signal) =>
-        callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_ULTRA, messages, env.OPENROUTER_API_KEY, signal),
-      extract: extractOpenAiText,
-    });

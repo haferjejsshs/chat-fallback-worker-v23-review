@@ -1,3 +1,4 @@
+    const hasCompute = /(?:parseFloat|Number|eval|Function)\s*\(/.test(allCode);
     const hasOutput = /set[A-Z][A-Za-z0-9_$]*\s*\(/.test(allCode);
     if (!hasCompute || !hasOutput) add("calculator_missing_compute");
   }
@@ -137,4 +138,3 @@ function buildFilesFinalText(action) {
 function isBuildWhereIntent(text) {
   const v = String(text || '');
   const whereWord = /(وين|فين|أين|وينه|وينها|وينهه)/.test(v);
-  const appWord = /(تطبيق|APK|ابك|تحميل|رابط|نتيجة|بناء)/i.test(v);

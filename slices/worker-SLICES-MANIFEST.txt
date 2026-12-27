@@ -1,64 +1,64 @@
-worker.js slice manifest
-total bytes 148518 sha256 2f7a8a1b3177203ab836bd2ecf745135cb23e8abdd8ab07e2781cfc3ff4804ac
-files 20 in order below; concatenate in this order to reconstruct worker.js exactly
+Worker v24 slice pack manifest
+Source: worker.js, 149781 bytes, 2572 lines, SHA-256 5e59e84d051ef4c48cb58eab1e2efe17ba7d7419a5a3b79b232c21ded0ee2cb2
+Slices: 20 (concatenating in order reconstructs worker.js byte-identically)
 
-worker-L0001-0102.txt | bytes 7982 chars 7982 | sha256 8570aa3a31763ad5b3f4ef9fa2fcaf30b1d76f7e610e85dbd63bd0940b14e6a8
-  first: // Canonical Cloudflare Worker v23: sequential provider fallback (Gemini, then Groq models,
+worker-L0001-0102.txt | lines 1-102 | 7982 bytes | 7982 chars | sha256 fa587ec0a947bb001510bcb4cd1a8ae01b0d1a9479e2e14753a7ea1b03bdd855
+  first: // Canonical Cloudflare Worker v24: sequential provider fallback (Gemini, then Groq models,
   last:  const OPENROUTER_MODEL_NEMOTRON_NANO = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free';
-worker-L0103-0325.txt | bytes 7968 chars 7968 | sha256 5a3d76c170b146b0fb338c542305cfe7bc3792caf72c331576275095b35a82c4
+worker-L0103-0325.txt | lines 103-325 | 7978 bytes | 7978 chars | sha256 7479bf692bd5eb6e3f1b2f33c415f6eb72e3131a5230f55b75b588e1ada54f54
   first: const OPENROUTER_MODEL_GEMMA_26B = 'google/gemma-4-26b-a4b-it:free';
   last:      }
-worker-L0326-0353.txt | bytes 1121 chars 1121 | sha256 5aaa3cc2d61715b62840a3770d93bd814e4e326314a800c6dd8206a1eb303286
+worker-L0326-0353.txt | lines 326-353 | 1121 bytes | 1121 chars | sha256 5aaa3cc2d61715b62840a3770d93bd814e4e326314a800c6dd8206a1eb303286
   first:     if (settled.every((r) => r.status === 'rejected')) {
   last:  const MAX_BUILD_POLL_MS = 30000;
-worker-L0354p1.txt | bytes 6000 chars 6000 | sha256 fec2774c4ab4dda9313b8d73b94c399f0989e9383165764a5868f469ba95284d
-  first: const AGENT_SYSTEM = 'You are an autonomous research agent inside a chat server. Answer by outputtin...
-  last:  const AGENT_SYSTEM = 'You are an autonomous research agent inside a chat server. Answer by outputtin...
-worker-L0354p2.txt | bytes 3633 chars 3633 | sha256 e5cd82692c785d6ca0fd678ef55949c680d0665e4d66507441e1bee13646ece9
-  first:  its own UI text and code, even when the user only said build an app: a dubber needs video playback ...
-  last:   its own UI text and code, even when the user only said build an app: a dubber needs video playback ...
-worker-L0355-0511.txt | bytes 8414 chars 7997 | sha256 6ca82a5f67d881ec40f567aa24f8b745407b6e1aae01f4f1e039de62dcf4d71f
-  first: const AGENT_CORRECTION = 'Correction: your previous answer only listed things you say you cannot do ...
+worker-L0354p1.txt | line 354 part 1 (mid-line split) | 6000 bytes | 6000 chars | sha256 5c481631cf1c6590c0223072cbf872c352e6656d1594f9fb2ad4aff9048c23e8
+  first: const AGENT_SYSTEM = 'You are an autonomous research agent inside a chat server. Answer by outputtin
+  last:  const AGENT_SYSTEM = 'You are an autonomous research agent inside a chat server. Answer by outputtin
+worker-L0354p2.txt | line 354 part 2 (mid-line split) | 4095 bytes | 4095 chars | sha256 f47b708e55909a31e015fe57d7f5d7bc6bf2a9dcc3ac5ab9958d646c119752a2
+  first: very onPress handler must exist and perform a real operation, a picked file result must be rendered 
+  last:  very onPress handler must exist and perform a real operation, a picked file result must be rendered 
+worker-L0355-0511.txt | lines 355-511 | 8414 bytes | 7997 chars | sha256 6ca82a5f67d881ec40f567aa24f8b745407b6e1aae01f4f1e039de62dcf4d71f
+  first: const AGENT_CORRECTION = 'Correction: your previous answer only listed things you say you cannot do 
   last:    const token = env && env.GITHUB_TOKEN ? String(env.GITHUB_TOKEN).trim() : '';
-worker-L0512-0666.txt | bytes 8062 chars 7990 | sha256 f99f9950f535118b66060520647cd21df168860560c1b46f1c4e6cbbc0474d6a
-  first:   let repo = env && env.GITHUB_BUILD_REPO ? String(env.GITHUB_BUILD_REPO).trim() : BUILD_DEFAULT_REP...
+worker-L0512-0666.txt | lines 512-666 | 8062 bytes | 7990 chars | sha256 e14d1595af7be7ab3609a64107b0ccd2c2d65dccbf7298c4d215cfe2d3e5dddf
+  first:   let repo = env && env.GITHUB_BUILD_REPO ? String(env.GITHUB_BUILD_REPO).trim() : BUILD_DEFAULT_REP
   last:      const ns = clause.match(/\*\s+as\s+([A-Za-z_$][\w$]*)/);
-worker-L0667-0759.txt | bytes 8264 chars 7961 | sha256 218e04577752cb40cf0f04cc31de6b16a483222805cabf77b8ff40d80900fa12
+worker-L0667-0759.txt | lines 667-759 | 8300 bytes | 7997 chars | sha256 bd87d37ab5df31d68439abe471115686ca7e3c903fe85376f66a2d259732a123
   first:     if (ns) defined.add(ns[1]);
-  last:      const hasCompute = /(?:parseFloat|Number|eval|Function)\s*\(/.test(allCode);
-worker-L0760-0899.txt | bytes 8998 chars 7926 | sha256 e126c59cd4279d21d18c4d6c4b4bbdb88a01e918bfed183072b6aad184b99e01
-  first:     const hasOutput = /set[A-Z][A-Za-z0-9_$]*\s*\(/.test(allCode);
-  last:    const appWord = /(تطبيق|APK|ابك|تحميل|رابط|نتيجة|بناء)/i.test(v);
-worker-L0900-1092.txt | bytes 8751 chars 7961 | sha256 d3039c7b4ba99c5154de9da696fc91fac8c501d6811a5c8b499a8000c364237e
-  first:   const buildImperative = /(ابني|ابنِ|أنشئ|انشئ|اصنع|صمم|سوي|اعمل|build|create|make me|implement)/i....
-  last:      }
-worker-L1093-1169.txt | bytes 7991 chars 7641 | sha256 4cbb0ff7a926583ab188965d4cdffdd7f399550bf84c3a46c1fbdbd9146fc494
-  first:     await Sharing.shareAsync(dubbedUri);
-  last:          "BUILD_REJECTED reason=incomplete_app issues=" + quality.issues.join(",") + " rejectedFiles=...
-worker-L1170-1289.txt | bytes 8026 chars 7996 | sha256 75930b2746f92d92b03a2660890c42bba9fd7675051d20171d0cb076849cfea6
-  first:         ". No build was started and no GitHub calls were made for this project. Instruction: do not ...
-  last:      const p = entry.path;
-worker-L1290-1426.txt | bytes 8028 chars 8000 | sha256 758104fe6ad094b95c9b04b9ab27886e852a30557bb0c1ab788165721fc7d97a
-  first:     const lower = p.toLowerCase();
-  last:          return Object.assign({}, base, {
-worker-L1427-1592.txt | bytes 8044 chars 7977 | sha256 17370387ba9367c0753e4c4838832a73fabac8ff2d54533cea5ca68184c3517d
-  first:           ok: true, state: 'artifact_missing', runUrl, sourceUrl: runUrl, sourceTitle: 'صفحة نتيجة ا...
+  last:    if (/(حاسبة|calculator)/i.test(intentText)) {
+worker-L0760-0899.txt | lines 760-899 | 8985 bytes | 7939 chars | sha256 54abbcaf8cbb89202c8d724ccc9fcd3722331f7e1e7404c80ad3c7ce6b3c1e5c
+  first:     const hasCompute = /(?:parseFloat|Number|eval|Function)\s*\(/.test(allCode);
+  last:    const whereWord = /(وين|فين|أين|وينه|وينها|وينهه)/.test(v);
+worker-L0900-1088.txt | lines 900-1088 | 8761 bytes | 7973 chars | sha256 a691fd62944665515e0b9b9ca26aa931a01d72ee4a2dd4a6674b2281eff2e5a3
+  first:   const appWord = /(تطبيق|APK|ابك|تحميل|رابط|نتيجة|بناء)/i.test(v);
   last:  
-worker-L1593-1754.txt | bytes 7931 chars 7931 | sha256 1b2c5f14e980962fbf23acf50ee4ca883f791cdb05eafa6f0ca4fc84230beb0b
-  first: async function fetchSignedZipEntries(signedUrl, total) {
-  last:    try {
-worker-L1755-1953.txt | bytes 7995 chars 7995 | sha256 6153f263b69cb8a2df5a49339c51366a1a7decfdaf315e576b846708989f2acd
-  first:     const artifactsRes = await githubApi(env, 'GET', '/repos/' + cfg.repo + '/actions/runs/' + runId...
-  last:  
-worker-L1954-2143.txt | bytes 7989 chars 7989 | sha256 de5dee0e72d528d9dc92c90ecb639fe6c383229d13c849d5422d406b6710dd72
-  first: async function runProviderChain(messages, env, targetProvider) {
-  last:      });
-worker-L2144-2315.txt | bytes 7956 chars 7956 | sha256 b3f27494cf088eb0fccd8218ac668c69ed607d83558258eec04bfedd9261d6df
-  first:     providers.push({
-  last:        // articles for a literal build request) and delays the deliverable.
-worker-L2316-2417.txt | bytes 8447 chars 7684 | sha256 4f9dd1021f40e01f10c6f921e67146759b92107e0a05a3fea3070ed3de757f0c
-  first:       // Intercept a voluntary search action on a build turn once and require
-  last:                : rejectedIsFake
-worker-L2418-2562.txt | bytes 6918 chars 6870 | sha256 8bee184a81ddf8034297e73280532178767f1ea2a04ba924662a416d83580286
-  first:                 ? "The build tool rejected this project on every attempt because it claims fake proc...
+worker-L1089-1169.txt | lines 1089-1169 | 8288 bytes | 7910 chars | sha256 3d53335ecaaa634696f06647123c2b61b7aa89b9c5ec354defb6cf26f5d52654
+  first:   const shareDubbed = async () => {
+  last:        contextBlock:
+worker-L1170-1285.txt | lines 1170-1285 | 7983 bytes | 7953 chars | sha256 4aed006df4fbd2337be7f2111a6887c243b29c09d5aeae597292082bec8d0687
+  first:         "BUILD_REJECTED reason=incomplete_app issues=" + quality.issues.join(",") + " rejectedFiles=
+  last:    const treeRes = await githubApi(env, "GET", "/repos/" + repo + "/git/trees/" + encodeURIComponent(
+worker-L1286-1423.txt | lines 1286-1423 | 7935 bytes | 7907 chars | sha256 bbb72b6cbb466bd1fc94cf442f1d6a8ce04b7d0757a367caebd6a2dad592d0ff
+  first:   const entries = treeRes.data && Array.isArray(treeRes.data.tree) ? treeRes.data.tree : [];
+  last:        const artifactsRes = await githubApi(env, 'GET', '/repos/' + cfg.repo + '/actions/runs/' + run
+worker-L1424-1583.txt | lines 1424-1583 | 8028 bytes | 7961 chars | sha256 29067ce413b768842489c1fb3a6e8fef3940d7b037a93c6c2f30fc8d2b2b8352
+  first:       const artifactsList = artifactsRes.data && Array.isArray(artifactsRes.data.artifacts) ? artifa
+  last:    let res = null;
+worker-L1584-1754.txt | lines 1584-1754 | 7927 bytes | 7927 chars | sha256 dd940e52085c36bbd6a2502f8380217032d59fa2e2a439ea9b94e9a7262e47c5
+  first:   try { res = await fetch(url, { headers: { Range: 'bytes=' + start + '-' + end } }); } catch (e) { 
+  last:    const exp = Number(expRaw);
+worker-L1755-1940.txt | lines 1755-1940 | 7993 bytes | 7993 chars | sha256 e72fa25f1a191c687bcf5f16f4b9fb774f1f5ff8874372cd48d4aad90ef40675
+  first:   const secret = env && (env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) ? String(env.BUILD_LINK_SECRET |
+  last:    'groq-gpt-oss-safeguard-20b',
+worker-L1941-2139.txt | lines 1941-2139 | 7993 bytes | 7993 chars | sha256 aadff54d05a0d795df7198136aacb701e479262c16af6eef7168c2abb0138847
+  first:   'nvidia-llama-3.3-70b',
+  last:          callOpenAiStyle('https://openrouter.ai/api/v1/chat/completions', OPENROUTER_MODEL_NEMOTRON_V
+worker-L2140-2314.txt | lines 2140-2314 | 7959 bytes | 7959 chars | sha256 fef995027c14779d001fafc5da15e75d6edbbb98e7162417ca399a317312b74a
+  first:       extract: extractOpenAiText,
+  last:              const correctedText = correctedAction ? correctedAction.answer : correction.text;
+worker-L2315-2425.txt | lines 2315-2425 | 8728 bytes | 7965 chars | sha256 11429f66c9543e4e8229d15bece977a6feb5d2891eaf25d78e4f7334271d0e58
+  first:             if (correctedText && String(correctedText).trim() && !isRefusalStyleFinal(correctedText)
+  last:              : (rejectedIsIncomplete
+worker-L2426-2572.txt | lines 2426-2572 | 7249 bytes | 7201 chars | sha256 0ae635fab92fd6d636c2b3c651fba2738768b9671c8111d28f1c170e940ca70d
+  first:               ? "The build tool rejected this project on every attempt because it is incomplete or c
   last:  };

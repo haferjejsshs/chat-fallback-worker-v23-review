@@ -1,3 +1,13 @@
+  const secret = env && (env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) ? String(env.BUILD_LINK_SECRET || env.CLIENT_TOKEN) : '';
+  if (!/^\d{5,20}$/.test(runId) || !/^\d+$/.test(expRaw) || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000) || !secret) {
+    return jsonResponse({ error: 'Link expired or invalid' }, 403);
+  }
+  const expected = await hmacSha256Hex(secret, runId + '.' + expRaw);
+  if (!sig || !constantTimeEqual(sig, expected)) {
+    return jsonResponse({ error: 'Link expired or invalid' }, 403);
+  }
+  if (!cfg.configured) return jsonResponse({ error: 'Service unavailable' }, 503);
+  try {
     const artifactsRes = await githubApi(env, 'GET', '/repos/' + cfg.repo + '/actions/runs/' + runId + '/artifacts?per_page=20');
     const artifacts = artifactsRes.data && Array.isArray(artifactsRes.data.artifacts) ? artifactsRes.data.artifacts : [];
     const artifact = artifacts.find((item) => item && item.name === BUILD_ARTIFACT_NAME && !item.expired) || null;
@@ -174,26 +184,3 @@ const KNOWN_PROVIDERS = new Set([
   'groq-gpt-oss-20b',
   'groq-qwen3.8-27b',
   'groq-gpt-oss-safeguard-20b',
-  'nvidia-llama-3.3-70b',
-  'cloudflare-workers-ai',
-  'openrouter',
-  'openrouter-glm-5.3',
-  'openrouter-intellect-4',
-  'openrouter-flint-v1-1',
-  'openrouter-toolcall',
-  'openrouter-lfm-3-1-7b',
-  'openrouter-particle-1',
-  'openrouter-nemotron-3-5-super-vl',
-  'openrouter-nemotron-3-5-lightning',
-  'openrouter-nemotron-3-ultra-550b',
-  'openrouter-nemotron-3-nano-omni-30b',
-  'openrouter-gemma-4-26b',
-  'openrouter-gemma-4-31b',
-]);
-
-function normalizeTargetProvider(value) {
-  if (typeof value !== 'string') return null;
-  const v = value.trim().toLowerCase();
-  return KNOWN_PROVIDERS.has(v) ? v : null;
-}
-

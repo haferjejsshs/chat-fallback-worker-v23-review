@@ -1,3 +1,8 @@
+  const entries = treeRes.data && Array.isArray(treeRes.data.tree) ? treeRes.data.tree : [];
+  const wanted = [];
+  for (const entry of entries) {
+    if (!entry || entry.type !== "blob" || typeof entry.path !== "string") continue;
+    const p = entry.path;
     const lower = p.toLowerCase();
     const parts = lower.split("/");
     if (parts[0] === ".github" || parts.indexOf("node_modules") >= 0 || parts.indexOf("android") >= 0 || parts.indexOf("ios") >= 0) continue;
@@ -131,7 +136,3 @@ async function checkAgentBuild(env, runId, origin) {
     }
     if (run.conclusion === 'success') {
       const artifactsRes = await githubApi(env, 'GET', '/repos/' + cfg.repo + '/actions/runs/' + runId + '/artifacts?per_page=20');
-      const artifactsList = artifactsRes.data && Array.isArray(artifactsRes.data.artifacts) ? artifactsRes.data.artifacts : [];
-      const readyArtifact = artifactsList.find((item) => item && item.name === BUILD_ARTIFACT_NAME && !item.expired && item.size_in_bytes !== 0) || null;
-      if (!readyArtifact) {
-        return Object.assign({}, base, {

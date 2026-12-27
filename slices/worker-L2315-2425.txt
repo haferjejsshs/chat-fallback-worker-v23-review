@@ -1,3 +1,14 @@
+            if (correctedText && String(correctedText).trim() && !isRefusalStyleFinal(correctedText)) {
+              console.error('agent_corrected_refusal provider=' + correction.provider);
+              result = { provider: correction.provider, text: correctedText };
+              action = { action: 'final', answer: correctedText };
+            }
+          }
+        }
+      }
+      // Build requests must not spend a step searching the web for the task
+      // sentence itself: that returns unrelated pages (for example biography
+      // articles for a literal build request) and delays the deliverable.
       // Intercept a voluntary search action on a build turn once and require
       // the complete deliverable in this same step instead.
       if (!isLastStep && action && action.action === 'search' && isBuildTaskTurn(lastUserText(messages))) {
@@ -98,5 +109,3 @@
                 ? "رفضت أداة البناء هذا المشروع في كل محاولاته لأنه يدّعي معالجة وهمية: يختار الفيديو ثم يعرض نجاحًا دون أي دبلجة أو تشغيل أو تسجيل حقيقي، لذلك لم يبدأ أي بناء ولم يُنتج أي APK. اطلب من الوكيل بناء تطبيق يعمل كاملًا داخل الهاتف: مشغل فيديو حقيقي مع تسجيل مقاطع صوتية ونطق نصي متزامن."
                 : "رفضت أداة البناء هذا المشروع في كل محاولاته لأنه يستخدم عنوان خادم وهميًا، لذلك لم يبدأ أي بناء ولم يُنتج أي APK. الكود الذي ولّده الوكيل فيه رفع إلى عنوان غير موجود، وهذا سبب ظهور «Upload failed» في التطبيق السابق. اطلب من الوكيل بناء تطبيق يعمل كاملًا داخل الهاتف بدون أي خادم وهمي.")
             : (rejectedIsIncomplete
-              ? "The build tool rejected this project on every attempt because it is incomplete or claims features that are not implemented in the code, so no build was started and no APK was produced. Ask for a complete on-device app where every button and requested feature is really implemented."
-              : rejectedIsFake

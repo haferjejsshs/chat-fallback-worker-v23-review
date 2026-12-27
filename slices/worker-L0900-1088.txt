@@ -1,3 +1,4 @@
+  const appWord = /(تطبيق|APK|ابك|تحميل|رابط|نتيجة|بناء)/i.test(v);
   const buildImperative = /(ابني|ابنِ|أنشئ|انشئ|اصنع|صمم|سوي|اعمل|build|create|make me|implement)/i.test(v);
   if (buildImperative && !whereWord) return false;
   if (whereWord && appWord) return true;
@@ -168,7 +169,7 @@ export default function App() {
       setStatus('جارٍ إنشاء الفيديو المدبلج داخل الهاتف...');
       const outputPath = FileSystem.documentDirectory + 'dubbed-video.mp4';
       const command = '-y -i "' + videoPath + '" -i "' + clip.uri + '" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -shortest "' + outputPath + '"';
-      const session = await FFmpegKit.executeAsync(command);
+      const session = await new Promise((resolve) => { FFmpegKit.executeAsync(command, (completedSession) => resolve(completedSession)); });
       const returnCode = await session.getReturnCode();
       if (ReturnCode.isSuccess(returnCode)) {
         setDubbedUri(outputPath);
@@ -186,8 +187,3 @@ export default function App() {
     setBusy(false);
   };
 
-  const shareDubbed = async () => {
-    if (!dubbedUri) {
-      Alert.alert('تنبيه', 'أنشئ الفيديو المدبلج أولًا');
-      return;
-    }
